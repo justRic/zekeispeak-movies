@@ -1,0 +1,13 @@
+# Secrets — never commit
+.env
+
+# Logs / temp / editor
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+*.tmp
+*.swp
+
+# Dependencies (the server itself has none)
+node_modules/

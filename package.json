@@ -1,0 +1,14 @@
+{
+  "name": "zekeispeak",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zekeispeak — movie & TV discovery front end with a server-side Tako player relay at /stream/*",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs"
+  }
+}
