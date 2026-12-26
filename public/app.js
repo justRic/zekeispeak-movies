@@ -6,6 +6,8 @@
   const PLAYER_BASE = String(CFG.playerBase || "/stream").replace(/\/+$/, "");
   const CATALOG = CFG.catalogEndpoint || "/api/catalog";
   const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // Touch devices get the play badge / remove button without needing :hover.
+  if (window.matchMedia("(hover: none), (pointer: coarse)").matches) document.documentElement.classList.add("is-touch");
 
   const TABS = {
     trending: {
@@ -87,6 +89,7 @@
   const $ = (id) => document.getElementById(id);
   const els = {
     boot: $("boot"), top: $("top"), grid: $("grid"), browse: $("browse"),
+    cw: $("continue"), cwRail: $("continueRail"), cwClear: $("continueClear"),
     empty: $("empty"), emptyTitle: $("emptyTitle"), emptySub: $("emptySub"), moreBtn: $("moreBtn"),
     shelfTitle: $("shelfTitle"), shelfHint: $("shelfHint"), crumbNow: $("crumbNow"),
     hero: $("hero"), heroArt: $("heroArt"), heroEyebrow: $("heroEyebrow"), heroTitle: $("heroTitle"),
@@ -121,6 +124,214 @@
     const h = Math.floor(min / 60);
     const m = min % 60;
     return h ? `${h}h ${m}m` : `${m}m`;
+  }
+
+  // ---------------------------------------------------------------- continue watching
+  // Kept in this browser's localStorage: newest first, one row per film, one per series (latest episode).
+  const CW_KEY = "zekeispeak:continue";
+  const CW_MAX = 12;
+
+  function readCw() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CW_KEY) || "[]");
+      if (!Array.isArray(raw)) return [];
+      return raw
+        .filter((e) => e && (e.type === "movie" || e.type === "tv") && Number.isFinite(Number(e.id)) && typeof e.title === "string" && e.title)
+        .map((e) => ({
+          type: e.type,
+          id: Number(e.id),
+          title: e.title.slice(0, 200),
+          poster: typeof e.poster === "string" && e.poster ? e.poster : null,
+          backdrop: typeof e.backdrop === "string" && e.backdrop ? e.backdrop : null,
+          year: e.year === null || e.year === undefined || e.year === "" ? null : String(e.year).slice(0, 10),
+          season: e.type === "tv" ? Math.max(1, Math.floor(Number(e.season) || 1)) : null,
+          episode: e.type === "tv" ? Math.max(1, Math.floor(Number(e.episode) || 1)) : null,
+          seconds: Math.max(0, Number(e.seconds) || 0),
+          runtime: Number(e.runtime) > 0 ? Number(e.runtime) : null,
+          duration: Number(e.duration) > 0 ? Number(e.duration) : null,
+          updatedAt: Number(e.updatedAt) || 0,
+        }))
+        .slice(0, CW_MAX);
+    } catch { return []; }
+  }
+
+  function writeCw(list) {
+    try { localStorage.setItem(CW_KEY, JSON.stringify(list.slice(0, CW_MAX))); } catch { /* storage blocked */ }
+  }
+
+  function cwMeta(entry) {
+    const s = Math.round(entry.seconds || 0);
+    let watched = "just started";
+    if (s >= 3600) watched = `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m in`;
+    else if (s >= 60) watched = `${Math.floor(s / 60)} min in`;
+    return `${entry.type === "tv" ? "Series" : "Film"} · ${watched}`;
+  }
+
+  function cwCardHtml(entry, i) {
+    const art = entry.backdrop || entry.poster;
+    const badge = entry.type === "tv" ? `S${entry.season} · E${entry.episode}` : "Film";
+    const pct = entry.duration && entry.seconds > 0
+      ? Math.max(2, Math.min(100, Math.round((entry.seconds / entry.duration) * 100)))
+      : null;
+    const aria = entry.type === "tv"
+      ? `Resume ${entry.title}, season ${entry.season}, episode ${entry.episode}`
+      : `Resume ${entry.title}`;
+    const bar = pct === null ? "" : `<span class="cw-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>`;
+    return `<article class="cw-card" data-cw-type="${esc(entry.type)}" data-cw-id="${esc(entry.id)}" style="--i:${Math.min(i, 8)}">
+      <button class="cw-main" type="button" data-cw="play" aria-label="${esc(aria + (pct !== null ? `, ${pct}% watched` : ""))}">
+        <span class="cw-art">
+          <span class="mono" aria-hidden="true">${esc(monogram(entry.title))}</span>
+          ${art ? `<img src="${esc(art)}" alt="" loading="lazy" decoding="async" />` : ""}
+          <span class="cw-shade" aria-hidden="true"></span>
+        </span>
+        <span class="cw-badge">${esc(badge)}</span>
+        <span class="cw-play" aria-hidden="true">${ICON_PLAY}</span>
+        <span class="cw-info">
+          <span class="cw-name">${esc(entry.title)}</span>
+          <span class="cw-meta">${esc(cwMeta(entry))}</span>
+        </span>
+        ${bar}
+      </button>
+      <button class="cw-remove" type="button" data-cw="remove" aria-label="${esc(`Remove ${entry.title} from Continue watching`)}" title="Remove">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      </button>
+    </article>`;
+  }
+
+  function renderContinue() {
+    const list = readCw();
+    const hide = !list.length || !!state.query;
+    els.cw.hidden = hide;
+    if (hide) {
+      if (els.cwRail.childElementCount) els.cwRail.innerHTML = "";
+      return;
+    }
+    els.cwRail.innerHTML = list.map(cwCardHtml).join("");
+  }
+
+  // Called once the relay accepted the path, so only titles that really opened are remembered.
+  function rememberPlay(d, season, episode) {
+    const list = readCw();
+    const id = Number(d.id);
+    const prev = list.find((e) => e.type === d.type && e.id === id) || null;
+    const sameEp = !!prev && (d.type !== "tv" || (prev.season === season && prev.episode === episode));
+    const runtime = Number(d.runtime) > 0 ? Number(d.runtime) : (prev ? prev.runtime : null);
+    const entry = {
+      type: d.type,
+      id,
+      title: d.title || (prev && prev.title) || "Untitled",
+      poster: d.poster || (prev && prev.poster) || null,
+      backdrop: d.backdrop || (prev && prev.backdrop) || null,
+      year: d.year ?? (prev && prev.year) ?? null,
+      season: d.type === "tv" ? season : null,
+      episode: d.type === "tv" ? episode : null,
+      seconds: sameEp && prev ? prev.seconds : 0,
+      duration: runtime ? runtime * 60 : (prev ? prev.duration : null),
+      runtime: runtime || null,
+      updatedAt: Date.now(),
+    };
+    writeCw([entry, ...list.filter((e) => !(e.type === d.type && e.id === id))]);
+    renderContinue();
+  }
+
+  // Items opened straight from the hero have no details yet: fetch runtime once so the bar can fill.
+  const runtimeTried = new Set();
+  async function fillRuntime(type, id) {
+    const entry = readCw().find((e) => e.type === type && e.id === id);
+    if (!entry || entry.duration) return;
+    const key = `${type}:${id}`;
+    if (runtimeTried.has(key)) return;
+    runtimeTried.add(key);
+    try {
+      const data = await api({ feed: "details", type, id });
+      const item = data.item || {};
+      const next = readCw();
+      const e = next.find((x) => x.type === type && x.id === id);
+      if (!e) return;
+      if (item.poster && !e.poster) e.poster = item.poster;
+      if (item.backdrop && !e.backdrop) e.backdrop = item.backdrop;
+      if (item.year && !e.year) e.year = String(item.year);
+      const runtime = Number(item.runtime) || 0;
+      if (runtime > 0 && !e.duration) {
+        e.runtime = runtime;
+        e.duration = runtime * 60;
+        if (e.seconds > e.duration) e.seconds = e.duration;
+      }
+      writeCw(next);
+      renderContinue();
+    } catch { runtimeTried.delete(key); }
+  }
+
+  // Watch time counts only while the player overlay is open and the tab is visible.
+  let activePlay = null;
+  let playTick = 0;
+  let playLast = 0;
+
+  function addWatchTime(type, id, delta) {
+    const list = readCw();
+    const entry = list.find((e) => e.type === type && e.id === id);
+    if (!entry || !(delta > 0)) return;
+    let s = (entry.seconds || 0) + delta;
+    if (entry.duration) s = Math.min(s, entry.duration);
+    entry.seconds = Math.round(Math.min(s, 24 * 3600) * 10) / 10;
+    entry.updatedAt = Date.now();
+    writeCw(list);
+  }
+
+  function flushPlay(force = false) {
+    const now = performance.now();
+    const delta = (now - playLast) / 1000;
+    playLast = now;
+    if (!activePlay || !(delta > 0) || delta > 20) return;
+    if (document.hidden && !force) return;
+    addWatchTime(activePlay.type, activePlay.id, delta);
+  }
+
+  function stopTracking() {
+    if (!activePlay) return;
+    flushPlay(true);
+    clearInterval(playTick);
+    activePlay = null;
+    renderContinue();
+  }
+
+  function startTracking(type, id) {
+    stopTracking();
+    activePlay = { type, id };
+    playLast = performance.now();
+    playTick = setInterval(() => flushPlay(false), 5000);
+  }
+
+  function resumeEntry(entry) {
+    if (state.offline) {
+      showToast("Playback needs the live catalog — try again in a moment.");
+      return;
+    }
+    if (entry.type === "tv") {
+      state.season = entry.season || 1;
+      state.episode = entry.episode || 1;
+    }
+    openPlayer({
+      type: entry.type,
+      id: entry.id,
+      title: entry.title,
+      poster: entry.poster,
+      backdrop: entry.backdrop,
+      year: entry.year,
+    });
+  }
+
+  function removeCw(type, id, index) {
+    writeCw(readCw().filter((e) => !(e.type === type && e.id === id)));
+    renderContinue();
+    const cards = els.cwRail.querySelectorAll(".cw-card");
+    if (cards.length) cards[Math.min(Math.max(index, 0), cards.length - 1)].querySelector(".cw-main")?.focus({ preventScroll: true });
+  }
+
+  function clearCw() {
+    writeCw([]);
+    renderContinue();
+    showToast("Continue watching cleared.");
   }
 
   // ---------------------------------------------------------------- network
@@ -256,6 +467,7 @@
     document.title = state.query
       ? `“${state.query}” · zekeispeak`
       : `${tab.label} · zekeispeak`;
+    renderContinue();
   }
 
   // ---------------------------------------------------------------- hero
@@ -432,15 +644,34 @@
 
   // ---------------------------------------------------------------- player
   let playerToken = 0;
+  let playerOpener = null;
+  let wakeLock = null;
+
+  async function holdScreen() {
+    try {
+      if (els.player.hidden || document.hidden || !navigator.wakeLock) return;
+      if (!wakeLock) wakeLock = await navigator.wakeLock.request("screen");
+    } catch { /* unsupported or denied — playback still works */ }
+  }
+
+  function dropScreen() {
+    try { if (wakeLock) wakeLock.release(); } catch { /* already gone */ }
+    wakeLock = null;
+  }
 
   async function openPlayer(d) {
     if (state.offline) {
       showToast("Playback needs the live catalog — try again in a moment.");
       return;
     }
+    const type = d.type, id = Number(d.id);
+    const season = type === "tv" ? state.season : null;
+    const episode = type === "tv" ? state.episode : null;
     const path = playPath(d);
-    const label = d.type === "tv" ? `${d.title} · S${state.season} E${state.episode}` : d.title;
+    const label = type === "tv" ? `${d.title} · S${season} E${episode}` : d.title;
     const token = ++playerToken;
+    const active = document.activeElement;
+    playerOpener = active instanceof HTMLElement && active !== document.body ? active : null;
 
     els.playerTitle.textContent = label;
     els.playerOpen.href = path;
@@ -450,6 +681,7 @@
     els.player.hidden = false;
     document.body.classList.add("is-locked");
     els.playerClose.focus({ preventScroll: true });
+    holdScreen();
 
     try {
       const res = await fetch(path, {
@@ -465,6 +697,9 @@
       }
 
       els.playerFrame.src = path;
+      rememberPlay({ ...d, id }, season, episode);
+      startTracking(type, id);
+      fillRuntime(type, id);
     } catch (err) {
       if (token !== playerToken) return;
       els.playerSpin.classList.add("is-error");
@@ -479,11 +714,16 @@
   function closePlayer() {
     if (els.player.hidden) return;
     playerToken++;
+    stopTracking();
+    dropScreen();
     els.player.hidden = true;
     els.playerFrame.src = "about:blank";
     els.playerSpin.classList.remove("is-error");
-    if (els.sheet.hidden) document.body.classList.remove("is-locked");
-    else {
+    if (els.sheet.hidden) {
+      document.body.classList.remove("is-locked");
+      if (playerOpener && document.contains(playerOpener)) playerOpener.focus({ preventScroll: true });
+      playerOpener = null;
+    } else {
       const x = els.sheetWatch;
       if (x) x.focus({ preventScroll: true });
     }
@@ -585,7 +825,7 @@
   // poster load failures fall back to the monogram underneath
   document.addEventListener("error", (e) => {
     const t = e.target;
-    if (t && t.tagName === "IMG" && t.closest(".card-poster, .sheet-poster")) t.remove();
+    if (t && t.tagName === "IMG" && t.closest(".card-poster, .sheet-poster, .cw-art")) t.remove();
   }, true);
 
   function bind() {
@@ -670,9 +910,36 @@
       els.top.classList.toggle("is-stuck", window.scrollY > 12);
     }, { passive: true });
 
+    els.cwRail.addEventListener("click", (e) => {
+      const card = e.target.closest(".cw-card");
+      if (!card) return;
+      const type = card.dataset.cwType, id = Number(card.dataset.cwId);
+      const list = readCw();
+      const index = list.findIndex((x) => x.type === type && x.id === id);
+      if (e.target.closest("[data-cw='remove']")) {
+        removeCw(type, id, index);
+        return;
+      }
+      if (!e.target.closest("[data-cw='play']")) return;
+      const entry = list[index];
+      if (entry) resumeEntry(entry);
+    });
+    els.cwClear.addEventListener("click", clearCw);
+
+    // Watch time: pause when the tab hides, resume when it's back; final write on close/unload.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) flushPlay(true);
+      else { playLast = performance.now(); holdScreen(); }
+    });
+    window.addEventListener("pagehide", () => flushPlay(true));
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) renderContinue();
+    });
+
     initSearch();
   }
 
+  renderContinue();
   bind();
   load(true);
 })();

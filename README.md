@@ -6,7 +6,7 @@ mounted at `/stream/*` with the app key kept on the server.
 
 ![desktop preview](docs/preview-grid.png)
 
-More: [hero @1440](docs/preview-desktop.png) · [detail sheet](docs/preview-detail.png) · [first-visit welcome](docs/preview-welcome.png) · [live Tako player loaded](docs/preview-player-loaded.png) · [live playback](docs/preview-player-live.png) · [player error state](docs/preview-player-error.png) · [mobile home](docs/preview-mobile-home.png) · [mobile welcome](docs/preview-mobile-welcome.png) · [mobile detail](docs/preview-mobile-detail.png)
+More: [hero @1440](docs/preview-desktop.png) · [detail sheet](docs/preview-detail.png) · [first-visit welcome](docs/preview-welcome.png) · [continue watching](docs/preview-continue.png) · [live Tako player loaded](docs/preview-player-loaded.png) · [live playback](docs/preview-player-live.png) · [player error state](docs/preview-player-error.png) · [mobile home](docs/preview-mobile-home.png) · [mobile welcome](docs/preview-mobile-welcome.png) · [mobile detail](docs/preview-mobile-detail.png) · [mobile continue watching](docs/preview-mobile-continue.png)
 
 Repo: <https://github.com/justRic/zekeispeak-movies> (`justRic/zekeispeak-movies`). It needs a Node host (or `npm start` locally) — GitHub Pages alone can't run `server.mjs` or the relay.
 
@@ -17,6 +17,8 @@ Repo: <https://github.com/justRic/zekeispeak-movies> (`justRic/zekeispeak-movies
 | Movies | 20 hard-coded entries in `app.js` | Live TMDB catalog (`/api/catalog`: trending, popular movies/series, top rated, search, details) with the old 20 as offline fallback |
 | Server | None (static zip) | `server.mjs` — zero-dependency Node HTTP server: static files, TMDB proxy, Tako relay |
 | Video | "Watch" buttons did nothing | Detail sheet → season/episode pickers for series → player overlay loading `<PLAYER_BASE>/play/…` through the relay |
+| Continue watching | None | Horizontal rail of films and series you opened, with watch time, season/episode badge, resume and remove — saved in `localStorage` |
+| Welcome | None | One-time “Welcome to zekeispeak Movies” card on first visit |
 | Key handling | — | `TAKO_KEY` travels only in `x-tako-proxy` from server → Tako. Never in HTML/JS |
 | Icons | Text only | Inline SVG play mark + favicon (`public/favicon.svg`), star/score badges, series chips, per-type icons, monogram fallback when a poster fails |
 | Artwork | None | Real TMDB posters/backdrops, lazily loaded; monogram gradient behind every poster |
@@ -35,7 +37,7 @@ zekeispeak/
 │  ├─ index.html         page shell
 │  ├─ config.js          public browser config (playerBase, catalogEndpoint)
 │  ├─ styles.css         theme
-│  ├─ app.js             catalog, search, detail sheet, welcome card, player overlay
+│  ├─ app.js             catalog, search, detail sheet, welcome card, continue watching, player overlay
 │  ├─ favicon.svg        app icon
 │  └─ og.png             social share image (1200×630)
 ├─ .gitignore            ignores .env and logs — `.env` is never committed
@@ -65,7 +67,41 @@ zekeispeak/
 - **Headers** — `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`,
   `X-Frame-Options: SAMEORIGIN` on the app shell. The Tako embed keeps its own CSP from the relay.
 - **Keyboard** — `Esc` closes welcome → player → sheet in that order; closing the sheet returns focus
-  to the control that opened it; player close button receives focus when the overlay opens.
+  to the control that opened it; the player close button receives focus when the overlay opens and
+  focus returns to the opener when the player closes (unless the sheet is still up).
+
+## Continue watching
+
+A horizontal rail of 16:9 cards sits at the top of the browse area (above the active tab’s
+heading) whenever the browser has saved entries and no search is active. Shown in
+[`docs/preview-continue.png`](docs/preview-continue.png) and
+[`docs/preview-mobile-continue.png`](docs/preview-mobile-continue.png).
+
+- **Stored locally** — `localStorage["zekeispeak:continue"]`, newest first, max 12. One row per
+  film; one row per series, replaced by the latest season/episode opened. No server-side profile,
+  no cookies, nothing leaves the browser.
+- **Only confirmed plays** — an entry is written only after the relay `HEAD` for that path answers
+  2xx and the iframe is pointed at it. A title whose player fails or returns 404 is not added.
+- **Watch time** — counted while the player overlay is open and the tab is visible (5 s tick,
+  flushed on close, tab hide and `pagehide`; capped at 24 h). Series state resets to 0 when a new
+  episode is opened. Film runtime comes from the catalog detail (fetched once if the play started
+  from the hero) so the bottom progress bar fills against the real length; series don’t get a
+  time-progress bar because there is no episode duration in the catalog.
+- **Card** — backdrop image (falls back to the film poster, then the monogram gradient), a
+  `Film` / `S1 · E4` badge, title, `Series · 18 min in` / `Film · 1h 22m in` line (or `just started`
+  under a minute), a progress bar when a runtime is known, a play badge on hover (always visible on
+  touch), and a `×` remove button (top-right; reveal on hover/focus, visible on touch).
+- **Resume** — films open their player directly; series open `openPlayer` with the saved season and
+  episode, so the path is `/stream/play/tv/<id>/<season>/<episode>` and the player bar reads
+  `Title · S1 E2`.
+- **Remove / Clear all** — the `×` deletes one entry and moves focus to the next card; `Clear all`
+  empties the rail and shows a toast. `data-cw` attributes (`play`, `remove`) and
+  `.cw-card[data-cw-type][data-cw-id]` are the hooks.
+- **Touch** — the page marks `document.documentElement.is-touch` when
+  `(hover: none), (pointer: coarse)` matches, so play/remove controls are visible without hover.
+- **Caveats** — clearing site data or using another browser/device starts empty; watch time is wall
+  clock while the overlay is open, not Tako’s internal playback position (the embed is cross-origin,
+  so its `<video>` isn’t readable).
 
 ## Run
 
@@ -168,6 +204,15 @@ automatically by `server.mjs`. `SITE_URL` (optional) enables the canonical link,
   not modified: `HEAD /stream/play/movie/1003596` still answers `302 /stream/embed/<token>`
   and the embed `200`s through the server-side probe (a headless browser session from this
   IP got Tako’s own “One more step” CAPTCHA inside the iframe, passed through untouched).
+- **Continue watching** (fresh headless Chrome profile, real relay): rail hidden with empty storage;
+  played Avengers: Doomsday from the hero for ~6.5 s → entry saved with `runtime: 152`,
+  `duration: 9120`, `seconds` ~6.8, card `Film`, `Film · just started`, 2% bar;
+  reload kept the card and did **not** re-show the welcome card; resuming from the rail reloaded
+  `/stream/play/movie/1003596` and grew the seconds; TV tab → first series (Eshref Tek), episode 2
+  → iframe `/stream/play/tv/337372/1/2`, stored `season: 1, episode: 2`, badge `S1 · E2`, and
+  resuming from the rail opened the player bar as `Eshref Tek · S1 E2`; `×` removed one card and
+  focused the next, `Clear all` hid the rail and wrote `[]`. Mobile with touch emulation: 390 px
+  wide, no overflow, 232 px cards, play badge `opacity 1` and remove `0.94` via `.is-touch`.
 
 ## Notes
 

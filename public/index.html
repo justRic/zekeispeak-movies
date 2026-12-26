@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://image.tmdb.org" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=2" />
+  <link rel="stylesheet" href="/styles.css?v=3" />
 </head>
 <body>
 
@@ -87,8 +87,19 @@
       <div class="hero-fade"></div>
     </section>
 
-    <section class="browse" id="browse" aria-labelledby="shelfTitle">
-      <div class="browse-head">
+    <section class="browse" id="browse" aria-label="Browse">
+      <section class="continue" id="continue" aria-labelledby="continueTitle" hidden>
+        <div class="continue-head">
+          <div>
+            <h2 class="continue-title" id="continueTitle">Continue watching</h2>
+            <p class="continue-sub">Pick up where you left off</p>
+          </div>
+          <button class="continue-clear" id="continueClear" type="button">Clear all</button>
+        </div>
+        <div class="continue-rail" id="continueRail"></div>
+      </section>
+
+      <div class="browse-head" id="browseHead">
         <div>
           <p class="crumb">zekeispeak <span>/</span> <b id="crumbNow">trending</b></p>
           <h2 id="shelfTitle">Trending this week</h2>
@@ -211,7 +222,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/config.js?v=2"></script>
-  <script src="/app.js?v=2"></script>
+  <script src="/config.js?v=3"></script>
+  <script src="/app.js?v=3"></script>
 </body>
 </html>
