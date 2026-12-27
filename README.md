@@ -494,6 +494,13 @@ automatically by `server.mjs`. `SITE_URL` (optional) enables the canonical link,
     { error: "settings_store_unavailable" }` while the last known page stayed served, OFF restored
     `200` and persisted. All three regression suites (`mobile-check`, `cw-test`,
     `anime-live-test`) re-ran green afterwards.
+  - Production (after deploying `0515785`): `/api/admin/session` →
+    `{ mode: "unconfigured", authed: false, local: false, passwordConfigured: false }`;
+    `/api/admin/overview`, `/logs`, `/settings`, `/diag`, `PUT /api/admin/settings` (with or
+    without `x-zeke-admin`) and `POST /api/admin/login` → `403/400`, nothing `200`; `/api/settings`
+    `200` with `maintenance: { enabled: false, message, forced: false }`; `/api/health` `200`;
+    `/` still the live site (`200`); `/admin` `200` `no-store` + `noindex` + `DENY` with the
+    Maintenance section; `/robots.txt` disallows `/admin`.
 
 ## Notes
 
