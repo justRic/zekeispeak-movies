@@ -30,6 +30,24 @@
       hint: "The highest rated movies of all time",
       params: { feed: "list", type: "movie", category: "top_rated" },
     },
+    anime: {
+      label: "Anime",
+      hint: "Trending anime · sub or dub in the player",
+      params: { feed: "anime", category: "trending" },
+    },
+    live: {
+      label: "Live TV",
+      hint: "Channels from around the world, live as they air",
+      params: { feed: "live", per_page: 24, sort: "name" },
+    },
+  };
+
+  const ANIME_CATS = {
+    trending: { label: "Trending anime", hint: "What anime fans are watching right now" },
+    popular: { label: "Popular anime", hint: "The most-watched anime of all time" },
+    top: { label: "Top rated anime", hint: "The highest scored anime on AniList" },
+    season: { label: "This season’s anime", hint: "Airing now · fresh episodes each week" },
+    movies: { label: "Anime movies", hint: "Feature-length anime, ranked by popularity" },
   };
 
   // Original zekeispeak list — shown only when /api/catalog can't be reached.
@@ -83,6 +101,13 @@
     detail: null,
     season: 1,
     episode: 1,
+    animeCat: "trending",
+    audio: "sub",
+    playerType: "",
+    live: { q: "", category: "", country: "", status: "", sort: "name" },
+    liveMeta: null,
+    liveMetaLoading: false,
+    liveTotal: 0,
     booted: false,
   };
 
@@ -98,8 +123,11 @@
     sheet: $("sheet"), sheetHero: $("sheetHero"), sheetPoster: $("sheetPoster"), sheetKind: $("sheetKind"),
     sheetTitle: $("sheetTitle"), sheetMeta: $("sheetMeta"), sheetOverview: $("sheetOverview"),
     sheetControls: $("sheetControls"), seasonSel: $("seasonSel"), episodeSel: $("episodeSel"),
+    seasonWrap: $("seasonWrap"), episodeWrap: $("episodeWrap"), audioWrap: $("audioWrap"), audioSel: $("audioSel"),
     sheetWatch: $("sheetWatch"),
-    player: $("player"), playerTitle: $("playerTitle"),
+    animeBar: $("animeBar"), liveBar: $("liveBar"), liveQuery: $("liveQuery"),
+    liveCategory: $("liveCategory"), liveCountry: $("liveCountry"), liveStatus: $("liveStatus"), liveReset: $("liveReset"),
+    player: $("player"), playerTitle: $("playerTitle"), playerLive: $("playerLive"), backToLive: $("backToLive"),
     playerSpin: $("playerSpin"), playerMsg: $("playerMsg"), playerFrame: $("playerFrame"),
     playerOpen: $("playerOpen"), playerClose: $("playerClose"),
     welcome: $("welcome"), welcomeOk: $("welcomeOk"),
@@ -136,7 +164,7 @@
       const raw = JSON.parse(localStorage.getItem(CW_KEY) || "[]");
       if (!Array.isArray(raw)) return [];
       return raw
-        .filter((e) => e && (e.type === "movie" || e.type === "tv") && Number.isFinite(Number(e.id)) && typeof e.title === "string" && e.title)
+        .filter((e) => e && (e.type === "movie" || e.type === "tv" || e.type === "anime") && Number.isFinite(Number(e.id)) && typeof e.title === "string" && e.title)
         .map((e) => ({
           type: e.type,
           id: Number(e.id),
@@ -145,7 +173,8 @@
           backdrop: typeof e.backdrop === "string" && e.backdrop ? e.backdrop : null,
           year: e.year === null || e.year === undefined || e.year === "" ? null : String(e.year).slice(0, 10),
           season: e.type === "tv" ? Math.max(1, Math.floor(Number(e.season) || 1)) : null,
-          episode: e.type === "tv" ? Math.max(1, Math.floor(Number(e.episode) || 1)) : null,
+          episode: e.type === "tv" || e.type === "anime" ? Math.max(1, Math.floor(Number(e.episode) || 1)) : null,
+          audio: e.type === "anime" ? (e.audio === "dub" ? "dub" : "sub") : null,
           seconds: Math.max(0, Number(e.seconds) || 0),
           runtime: Number(e.runtime) > 0 ? Number(e.runtime) : null,
           duration: Number(e.duration) > 0 ? Number(e.duration) : null,
@@ -164,18 +193,27 @@
     let watched = "just started";
     if (s >= 3600) watched = `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m in`;
     else if (s >= 60) watched = `${Math.floor(s / 60)} min in`;
-    return `${entry.type === "tv" ? "Series" : "Film"} · ${watched}`;
+    const kind = entry.type === "tv" ? "Series" : entry.type === "anime" ? "Anime" : "Film";
+    return `${kind} · ${watched}`;
+  }
+
+  function cwBadge(entry) {
+    if (entry.type === "tv") return `S${entry.season} · E${entry.episode}`;
+    if (entry.type === "anime") return `Ep ${entry.episode} · ${entry.audio === "dub" ? "Dub" : "Sub"}`;
+    return "Film";
   }
 
   function cwCardHtml(entry, i) {
     const art = entry.backdrop || entry.poster;
-    const badge = entry.type === "tv" ? `S${entry.season} · E${entry.episode}` : "Film";
+    const badge = cwBadge(entry);
     const pct = entry.duration && entry.seconds > 0
       ? Math.max(2, Math.min(100, Math.round((entry.seconds / entry.duration) * 100)))
       : null;
     const aria = entry.type === "tv"
       ? `Resume ${entry.title}, season ${entry.season}, episode ${entry.episode}`
-      : `Resume ${entry.title}`;
+      : entry.type === "anime"
+        ? `Resume ${entry.title}, episode ${entry.episode}, ${entry.audio === "dub" ? "dubbed" : "subtitled"}`
+        : `Resume ${entry.title}`;
     const bar = pct === null ? "" : `<span class="cw-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>`;
     return `<article class="cw-card" data-cw-type="${esc(entry.type)}" data-cw-id="${esc(entry.id)}" style="--i:${Math.min(i, 8)}">
       <button class="cw-main" type="button" data-cw="play" aria-label="${esc(aria + (pct !== null ? `, ${pct}% watched` : ""))}">
@@ -214,7 +252,12 @@
     const list = readCw();
     const id = Number(d.id);
     const prev = list.find((e) => e.type === d.type && e.id === id) || null;
-    const sameEp = !!prev && (d.type !== "tv" || (prev.season === season && prev.episode === episode));
+    const episodic = d.type === "tv" || d.type === "anime";
+    const audio = d.type === "anime" ? (state.audio === "dub" ? "dub" : "sub") : null;
+    const sameEp = !!prev && (
+      !episodic ||
+      (d.type === "tv" ? prev.season === season : (prev.audio || "sub") === audio) && prev.episode === episode
+    );
     const runtime = Number(d.runtime) > 0 ? Number(d.runtime) : (prev ? prev.runtime : null);
     const entry = {
       type: d.type,
@@ -224,7 +267,8 @@
       backdrop: d.backdrop || (prev && prev.backdrop) || null,
       year: d.year ?? (prev && prev.year) ?? null,
       season: d.type === "tv" ? season : null,
-      episode: d.type === "tv" ? episode : null,
+      episode: episodic ? episode : null,
+      audio,
       seconds: sameEp && prev ? prev.seconds : 0,
       duration: runtime ? runtime * 60 : (prev ? prev.duration : null),
       runtime: runtime || null,
@@ -311,6 +355,10 @@
       state.season = entry.season || 1;
       state.episode = entry.episode || 1;
     }
+    if (entry.type === "anime") {
+      state.episode = entry.episode || 1;
+      state.audio = entry.audio === "dub" ? "dub" : "sub";
+    }
     openPlayer({
       type: entry.type,
       id: entry.id,
@@ -345,12 +393,40 @@
     return r.json();
   }
 
+  // Category + country menus for Live TV. One request, then cached for the session.
+  async function ensureLiveMeta() {
+    if (state.liveMeta || state.liveMetaLoading || state.liveMetaTried) return;
+    state.liveMetaTried = true;
+    state.liveMetaLoading = true;
+    try {
+      const data = await api({ feed: "live_meta" });
+      state.liveMeta = { categories: data.categories || [], countries: data.countries || [] };
+      els.liveCategory.innerHTML =
+        '<option value="">All categories</option>' +
+        state.liveMeta.categories.map((c) => `<option value="${esc(c.name)}">${esc(c.name)} (${c.channels})</option>`).join("");
+      els.liveCountry.innerHTML =
+        '<option value="">All countries</option>' +
+        state.liveMeta.countries
+          .slice()
+          .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+          .map((c) => `<option value="${esc(c.code)}">${esc(`${c.flag ? c.flag + " " : ""}${c.name}`)} (${c.channels})</option>`)
+          .join("");
+      els.liveCategory.value = state.live.category;
+      els.liveCountry.value = state.live.country;
+    } catch {
+      // leave the "All" defaults in place; the channel list still loads without them
+    } finally {
+      state.liveMetaLoading = false;
+    }
+  }
+
   let loadToken = 0;
 
   async function load(reset) {
     if (!reset && state.loading) return;
     const token = ++loadToken;
     state.loading = true;
+    if (state.tab === "live") ensureLiveMeta();
 
     if (reset) {
       state.page = 0;
@@ -361,7 +437,24 @@
     }
 
     const tab = TABS[state.tab];
-    const params = state.query ? { feed: "search", q: state.query } : { ...tab.params };
+    let params;
+    if (state.tab === "live") {
+      params = {
+        feed: "live",
+        q: state.query || state.live.q,
+        category: state.live.category,
+        country: state.live.country,
+        status: state.live.status,
+        sort: state.live.sort,
+        per_page: 24,
+      };
+    } else if (state.query) {
+      params = { feed: "search", type: state.tab === "anime" ? "anime" : "all", q: state.query };
+    } else if (state.tab === "anime") {
+      params = { feed: "anime", category: state.animeCat };
+    } else {
+      params = { ...tab.params };
+    }
     params.page = state.page + 1;
 
     try {
@@ -371,17 +464,27 @@
       const items = (data.items || []).map((x) => ({ ...x, key: x.key || `${x.type}:${x.id}` }));
       state.items = reset ? items : state.items.concat(items);
       state.page = Number(data.page || params.page);
-      state.totalPages = Number(data.total_pages || 1);
-      if (reset && (state.tab === "trending" || !state.featured.length)) setFeatured(state.items);
+      state.totalPages = state.tab === "live" ? Number(data.pages || 1) : Number(data.total_pages || 1);
+      state.liveTotal = state.tab === "live" ? Number(data.total || items.length) : 0;
+      if (reset && !state.query && state.tab !== "live") setFeatured(state.items);
     } catch (err) {
       if (token !== loadToken) return;
       if (reset) {
-        state.offline = true;
-        state.items = FALLBACK_ITEMS.map((x) => ({ ...x }));
-        state.page = 1;
-        state.totalPages = 1;
-        if (state.tab === "trending" || !state.featured.length) setFeatured(state.items);
-        showToast("Live catalog unavailable — showing the built-in list.");
+        // The built-in film list only stands in for the TMDB shelves; anime and live say so plainly.
+        if (state.tab === "anime" || state.tab === "live") {
+          state.items = [];
+          state.page = 1;
+          state.totalPages = 1;
+          state.liveTotal = 0;
+          showToast(state.tab === "live" ? "Live channels couldn’t be loaded. Try again in a moment." : "Anime couldn’t be loaded. Try again in a moment.");
+        } else {
+          state.offline = true;
+          state.items = FALLBACK_ITEMS.map((x) => ({ ...x }));
+          state.page = 1;
+          state.totalPages = 1;
+          if (state.tab === "trending" || !state.featured.length) setFeatured(state.items);
+          showToast("Live catalog unavailable — showing the built-in list.");
+        }
       } else {
         showToast("Couldn't load that page. Try again in a moment.");
       }
@@ -395,16 +498,30 @@
   }
 
   // ---------------------------------------------------------------- rendering
+  const KIND_LABEL = { movie: "Film", tv: "Series", anime: "Anime", live: "Live channel" };
+  const typeLabel = (t) => KIND_LABEL[t] || "Film";
+
   function renderSkeletons(n = 18) {
+    const live = state.tab === "live";
+    els.grid.classList.toggle("is-live", live);
     els.grid.innerHTML = Array.from({ length: n }, () =>
-      '<div class="skel card" aria-hidden="true"><div class="card-poster"></div><div class="sk-line"></div><div class="sk-line short"></div></div>'
+      `<div class="skel card${live ? " live-card" : ""}" aria-hidden="true"><div class="card-poster"><span class="live-flag"></span></div><div class="sk-line"></div><div class="sk-line short"></div></div>`
     ).join("");
   }
 
   function cardHtml(item, i) {
-    const meta = [item.year || "—", item.type === "tv" ? "Series" : "Film", (item.genres || [])[0]].filter(Boolean);
+    const animeFilm = item.type === "anime" && item.format === "MOVIE";
+    const meta = [
+      item.type === "anime" ? (animeFilm ? "Anime film" : typeLabel("anime")) : typeLabel(item.type),
+      item.year || "—",
+      (item.genres || [])[0],
+    ].filter(Boolean);
     const rating = item.rating ? `<span class="card-score">${ICON_STAR}${Number(item.rating).toFixed(1)}</span>` : "";
-    const kind = item.type === "tv" ? '<span class="card-type">Series</span>' : "";
+    const kind = item.type === "anime"
+      ? '<span class="card-type">Anime</span>'
+      : item.type === "tv"
+        ? '<span class="card-type">Series</span>'
+        : "";
     const img = item.poster
       ? `<img src="${esc(item.poster)}" alt="" loading="lazy" decoding="async" />`
       : "";
@@ -421,14 +538,48 @@
     </button>`;
   }
 
+  const LIVE_TILES = [
+    ["#2f2148", "#140e20"],
+    ["#1f2a4d", "#0b1020"],
+    ["#452336", "#190b14"],
+    ["#163a33", "#081411"],
+    ["#3d3014", "#150f06"],
+    ["#293462", "#0e1124"],
+  ];
+
+  function liveStatusLabel(status) {
+    return status === "online" ? "Online" : status === "unknown" ? "Unchecked" : "Offline";
+  }
+
+  function liveCardHtml(ch, i) {
+    const tile = LIVE_TILES[Number(String(ch.id).slice(-4)) % LIVE_TILES.length];
+    const status = liveStatusLabel(ch.status);
+    const meta = [ch.countryName || ch.country, ch.category].filter(Boolean).join(" · ");
+    const aria = `${ch.title}, ${status}${meta ? ", " + meta : ""} — open channel`;
+    return `<button class="card live-card" type="button" data-type="live" data-id="${esc(ch.id)}" style="--i:${Math.min(i, 17)}; --tile-a:${tile[0]}; --tile-b:${tile[1]}" aria-label="${esc(aria)}">
+      <span class="card-poster live-tile">
+        <span class="live-flag" aria-hidden="true">${esc(ch.flag || "📺")}</span>
+        <span class="live-status is-${esc(ch.status)}">${esc(status)}</span>
+        <span class="card-play">${ICON_PLAY}</span>
+      </span>
+      <span class="card-title">${esc(ch.title)}</span>
+      <span class="card-meta">${esc(meta || "Live channel")}</span>
+    </button>`;
+  }
+
   function render() {
     syncChrome();
+    const live = state.tab === "live";
+    els.grid.classList.toggle("is-live", live);
 
     if (!state.items.length) {
       els.grid.innerHTML = "";
       els.empty.hidden = false;
       els.moreBtn.hidden = true;
-      if (state.query) {
+      if (live) {
+        els.emptyTitle.textContent = "No channels match";
+        els.emptySub.textContent = "Try a different name, category or country — or reset the filters.";
+      } else if (state.query) {
         els.emptyTitle.textContent = `No matches for “${state.query}”`;
         els.emptySub.textContent = "Try a shorter title, or check the spelling.";
       } else {
@@ -439,34 +590,77 @@
     }
 
     els.empty.hidden = true;
-    els.grid.innerHTML = state.items.map(cardHtml).join("");
+    els.grid.innerHTML = live ? state.items.map(liveCardHtml).join("") : state.items.map(cardHtml).join("");
     const more = !state.offline && state.page < state.totalPages;
     els.moreBtn.hidden = !more;
     els.moreBtn.disabled = state.loading;
-    els.moreBtn.textContent = state.loading ? "Loading…" : "Load more";
+    els.moreBtn.textContent = state.loading ? "Loading…" : live ? "More channels" : "Load more";
+  }
+
+  function liveFiltersOn() {
+    const l = state.live;
+    return Boolean(l.q || l.category || l.country || l.status);
   }
 
   function syncChrome() {
     const tab = TABS[state.tab];
+    const live = state.tab === "live";
     document.querySelectorAll(".nav-link, .tab").forEach((b) => {
       const on = b.dataset.tab === state.tab;
       b.classList.toggle("is-on", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
     });
+
+    // Anime category chips
+    els.animeBar.hidden = !(state.tab === "anime" && !state.query);
+    els.animeBar.querySelectorAll("[data-anime-cat]").forEach((b) => {
+      const on = b.dataset.animeCat === state.animeCat;
+      b.classList.toggle("is-on", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+
+    // The header search follows the shelf: channels on Live TV, anime on Anime.
+    els.searchInput.placeholder = live ? "Search channels…" : state.tab === "anime" ? "Search anime…" : "Search titles…";
+    els.searchInput.setAttribute("aria-label", live ? "Search live channels" : state.tab === "anime" ? "Search anime" : "Search movies and series");
+
+    // Live TV filter bar — hidden while searching from another shelf
+    els.liveBar.hidden = !live;
+    if (live) {
+      if (els.liveQuery.value !== state.live.q && document.activeElement !== els.liveQuery) els.liveQuery.value = state.live.q;
+      els.liveCategory.value = state.live.category;
+      els.liveCountry.value = state.live.country;
+      els.liveStatus.value = state.live.status;
+      els.liveReset.hidden = !liveFiltersOn();
+    }
+
+    const animeCat = ANIME_CATS[state.animeCat] || ANIME_CATS.trending;
     els.crumbNow.textContent = state.query ? "search" : state.tab;
     if (state.query) {
       els.shelfTitle.textContent = `Results for “${state.query}”`;
+    } else if (state.tab === "anime") {
+      els.shelfTitle.textContent = animeCat.label;
     } else {
       els.shelfTitle.textContent = tab.label;
     }
-    els.shelfHint.textContent = state.offline
-      ? "Showing the built-in list — live catalog offline"
-      : state.query
-        ? "Searching movies & series"
-        : tab.hint;
+
+    if (state.offline) {
+      els.shelfHint.textContent = "Showing the built-in list — live catalog offline";
+    } else if (state.query) {
+      els.shelfHint.textContent = live ? "Searching live channels" : state.tab === "anime" ? "Searching anime" : "Searching movies & series";
+    } else if (live) {
+      const total = state.liveTotal ? `${state.liveTotal.toLocaleString("en-US")} channel${state.liveTotal === 1 ? "" : "s"}` : "";
+      els.shelfHint.textContent = liveFiltersOn()
+        ? (total ? `${total} match these filters` : "Filtering channels")
+        : (total ? `${total} · on air and unchecked` : tab.hint);
+    } else if (state.tab === "anime") {
+      els.shelfHint.textContent = animeCat.hint;
+    } else {
+      els.shelfHint.textContent = tab.hint;
+    }
+
     document.title = state.query
       ? `“${state.query}” · zekeispeak`
-      : `${tab.label} · zekeispeak`;
+      : `${state.tab === "anime" ? animeCat.label : tab.label} · zekeispeak`;
     renderContinue();
   }
 
@@ -487,8 +681,11 @@
   }
 
   function setFeatured(items) {
-    const withArt = items.filter((m) => m.backdrop);
-    state.featured = (withArt.length ? withArt : items).slice(0, 5);
+    // Live channels carry no backdrop; they never take over the hero.
+    const eligible = items.filter((m) => m.type !== "live");
+    if (!eligible.length) return;
+    const withArt = eligible.filter((m) => m.backdrop);
+    state.featured = (withArt.length ? withArt : eligible).slice(0, 5);
     state.heroIndex = 0;
     paintHero(false);
     scheduleHero();
@@ -498,7 +695,7 @@
     const bits = [];
     if (m.rating) bits.push(`<span class="score">★ ${Number(m.rating).toFixed(1)}</span>`);
     if (m.year) bits.push(`<span>${esc(m.year)}</span>`);
-    bits.push(`<span class="kind">${m.type === "tv" ? "Series" : "Film"}</span>`);
+    bits.push(`<span class="kind">${typeLabel(m.type)}</span>`);
     (m.genres || []).slice(0, 3).forEach((g) => bits.push(`<span>${esc(g)}</span>`));
     return bits.join("");
   }
@@ -510,7 +707,7 @@
 
     const apply = () => {
       els.heroArt.style.backgroundImage = m.backdrop ? `url("${m.backdrop.replace(/"/g, "%22")}")` : "none";
-      els.heroEyebrow.textContent = state.tab === "trending" ? "Trending this week" : "Featured tonight";
+      els.heroEyebrow.textContent = state.tab === "trending" ? "Trending this week" : state.tab === "anime" ? "Featured anime" : "Featured tonight";
       els.heroTitle.textContent = m.title;
       els.heroMeta.innerHTML = heroMetaHtml(m);
       els.heroOverview.textContent = m.overview || "No synopsis on file yet — press play and see for yourself.";
@@ -540,20 +737,35 @@
   }
 
   function playPath(d) {
-    return d.type === "tv"
-      ? `${PLAYER_BASE}/play/tv/${encodeURIComponent(d.id)}/${state.season}/${state.episode}`
-      : `${PLAYER_BASE}/play/movie/${encodeURIComponent(d.id)}`;
+    const id = encodeURIComponent(d.id);
+    if (d.type === "tv") return `${PLAYER_BASE}/play/tv/${id}/${state.season}/${state.episode}`;
+    if (d.type === "anime") return `${PLAYER_BASE}/play/anime/${id}/${state.episode || 1}?audio=${state.audio === "dub" ? "dub" : "sub"}`;
+    if (d.type === "live") return `${PLAYER_BASE}/play/live/${id}?autoplay=true`;
+    return `${PLAYER_BASE}/play/movie/${id}`;
   }
 
   function sheetMetaHtml(d) {
     const parts = [];
+    if (d.type === "live") {
+      if (d.countryName || d.country) parts.push(esc(`${d.flag ? d.flag + " " : ""}${d.countryName || d.country}`));
+      if (d.category) parts.push(esc(d.category));
+      if (d.height) parts.push(`${esc(d.height)}p`);
+      parts.push(liveStatusLabel(d.status));
+      return parts.join(" · ");
+    }
     if (d.year) parts.push(esc(d.year));
     if (d.type === "tv") {
       const n = seasonList(d).filter((s) => s.season >= 1).length;
       if (n) parts.push(`${n} season${n === 1 ? "" : "s"}`);
+    } else if (d.type === "anime") {
+      if (d.format) parts.push(esc(d.format === "MOVIE" ? "Anime film" : d.format));
+      if (d.episodes) parts.push(`${d.episodes} episode${d.episodes === 1 ? "" : "s"}`);
+      if (d.status === "RELEASING") parts.push("Airing");
+      else if (d.status === "FINISHED") parts.push("Finished");
     } else if (d.runtime) {
       parts.push(esc(fmtRuntime(d.runtime)));
     }
+    if ((d.studios || []).length) parts.push(esc(d.studios[0]));
     if ((d.genres || []).length) parts.push(esc((d.genres || []).slice(0, 3).join(", ")));
     if (d.rating) parts.push(`<span class="score">★ ${Number(d.rating).toFixed(1)}</span>`);
     return parts.join(" · ");
@@ -562,18 +774,25 @@
   function paintSheet() {
     const d = state.detail;
     if (!d) return;
+    const isAnime = d.type === "anime";
     els.sheetHero.style.backgroundImage = d.backdrop ? `url("${d.backdrop.replace(/"/g, "%22")}")` : "none";
     els.sheetPoster.innerHTML =
       `<span class="mono">${esc(monogram(d.title))}</span>` +
       (d.poster ? `<img src="${esc(d.poster)}" alt="" decoding="async" />` : "");
-    els.sheetKind.textContent = d.type === "tv" ? "Series" : "Film";
+    els.sheetKind.textContent = typeLabel(d.type);
     els.sheetTitle.textContent = d.title;
     els.sheetMeta.innerHTML = sheetMetaHtml(d);
-    els.sheetOverview.textContent = d.overview || "No synopsis yet.";
+    const isLive = d.type === "live";
+    els.sheet.classList.toggle("is-live", isLive);
+    els.sheetOverview.hidden = isLive && !d.overview;
+    els.sheetOverview.textContent = d.overview || (isLive ? "" : "No synopsis yet.");
 
     const seasons = d.type === "tv" ? seasonList(d) : [];
+    let showSeason = false;
+    let showEpisode = false;
     if (seasons.length) {
-      els.sheetControls.hidden = false;
+      showSeason = true;
+      showEpisode = true;
       els.seasonSel.innerHTML = seasons.map((s) =>
         `<option value="${s.season}">${esc(s.season === 0 ? "Specials" : (s.name || `Season ${s.season}`))}</option>`
       ).join("");
@@ -584,11 +803,22 @@
       }
       els.seasonSel.value = String(state.season);
       paintEpisodes(seasons);
-    } else {
-      els.sheetControls.hidden = true;
+    } else if (isAnime) {
+      showEpisode = true;
+      const count = Math.max(1, Number(d.episodes) || 1);
+      if (state.episode > count) state.episode = 1;
+      els.episodeSel.innerHTML = Array.from({ length: count }, (_, i) =>
+        `<option value="${i + 1}">Episode ${i + 1}</option>`
+      ).join("");
+      els.episodeSel.value = String(state.episode);
+      els.audioSel.value = state.audio === "dub" ? "dub" : "sub";
     }
+    els.seasonWrap.hidden = !showSeason;
+    els.episodeWrap.hidden = !showEpisode;
+    els.audioWrap.hidden = !isAnime;
+    els.sheetControls.hidden = !(showSeason || showEpisode || isAnime);
 
-    els.sheetWatch.disabled = state.offline;
+    els.sheetWatch.disabled = state.offline && d.type !== "live";
   }
 
   function paintEpisodes(seasons) {
@@ -609,8 +839,10 @@
     state.detail = { ...seed, seasons: seed.seasons || [] };
     state.season = 1;
     state.episode = 1;
+    state.audio = "sub";
     paintSheet();
     openSheet();
+    if (type === "live") return;
 
     try {
       const data = await api({ feed: "details", type, id });
@@ -659,24 +891,36 @@
     wakeLock = null;
   }
 
+  function playerTitleFor(d) {
+    if (d.type === "tv") return `${d.title} · S${state.season} E${state.episode}`;
+    if (d.type === "anime") return `${d.title} · Ep ${state.episode || 1} · ${state.audio === "dub" ? "Dub" : "Sub"}`;
+    return d.title;
+  }
+
   async function openPlayer(d) {
-    if (state.offline) {
+    if (state.offline && d.type !== "live" && d.type !== "anime") {
       showToast("Playback needs the live catalog — try again in a moment.");
       return;
     }
-    const type = d.type, id = Number(d.id);
+    const type = d.type;
+    const isLive = type === "live";
+    const id = isLive ? String(d.id) : Number(d.id);
     const season = type === "tv" ? state.season : null;
-    const episode = type === "tv" ? state.episode : null;
+    const episode = type === "tv" ? state.episode : type === "anime" ? (state.episode || 1) : null;
     const path = playPath(d);
-    const label = type === "tv" ? `${d.title} · S${season} E${episode}` : d.title;
+    const label = playerTitleFor(d);
     const token = ++playerToken;
     const active = document.activeElement;
     playerOpener = active instanceof HTMLElement && active !== document.body ? active : null;
 
+    state.playerType = type;
     els.playerTitle.textContent = label;
+    els.playerLive.hidden = !isLive;
+    els.playerLive.classList.remove("is-behind");
+    els.backToLive.hidden = true;
     els.playerOpen.href = path;
     els.playerSpin.classList.remove("is-off", "is-error");
-    els.playerMsg.textContent = "Tuning the stream…";
+    els.playerMsg.textContent = isLive ? "Tuning the channel…" : "Tuning the stream…";
     els.playerFrame.src = "about:blank";
     els.player.hidden = false;
     document.body.classList.add("is-locked");
@@ -697,18 +941,31 @@
       }
 
       els.playerFrame.src = path;
-      rememberPlay({ ...d, id }, season, episode);
-      startTracking(type, id);
-      fillRuntime(type, id);
+      if (isLive) {
+        stopTracking();
+      } else {
+        rememberPlay({ ...d, id }, season, episode);
+        startTracking(type, id);
+        fillRuntime(type, id);
+      }
     } catch (err) {
       if (token !== playerToken) return;
       els.playerSpin.classList.add("is-error");
       const code = err && err.status ? err.status : "network";
-      const msg = err && err.status === 404
-        ? "That title isn’t available right now — try another one."
-        : "The player couldn’t be reached. Check your connection and try again.";
+      const msg = isLive
+        ? "That channel couldn’t be opened right now — try another one."
+        : err && err.status === 404
+          ? "That title isn’t available right now — try another one."
+          : "The player couldn’t be reached. Check your connection and try again.";
       els.playerMsg.textContent = `The player didn’t start (${code}). ${msg}`;
     }
+  }
+
+  function playerCommand(name, args) {
+    try {
+      const win = els.playerFrame.contentWindow;
+      if (win && els.player.hidden === false) win.postMessage({ tako: 1, kind: "command", name, args: args || [] }, location.origin);
+    } catch { /* frame not ready yet */ }
   }
 
   function closePlayer() {
@@ -719,6 +976,10 @@
     els.player.hidden = true;
     els.playerFrame.src = "about:blank";
     els.playerSpin.classList.remove("is-error");
+    els.backToLive.hidden = true;
+    els.playerLive.hidden = true;
+    els.playerLive.classList.remove("is-behind");
+    state.playerType = "";
     if (els.sheet.hidden) {
       document.body.classList.remove("is-locked");
       if (playerOpener && document.contains(playerOpener)) playerOpener.focus({ preventScroll: true });
@@ -730,24 +991,34 @@
   }
 
   // ---------------------------------------------------------------- ui glue
+  function scrollToBrowse() {
+    const top = els.hero ? els.hero.offsetHeight - (window.innerWidth > 900 ? 68 : 60) : 0;
+    if (window.scrollY < top) els.browse.scrollIntoView({ behavior: REDUCED ? "auto" : "smooth", block: "start" });
+  }
+
   function setTab(tab) {
     if (!TABS[tab]) return;
     const same = state.tab === tab && !state.query;
+    if (state.tab === "live" && tab !== "live") {
+      state.live.q = "";
+      els.liveQuery.value = "";
+    }
     state.tab = tab;
     state.query = "";
     els.searchInput.value = "";
     els.searchClear.hidden = true;
     load(true);
-    if (!same || !REDUCED) {
-      const top = els.hero ? els.hero.offsetHeight - (window.innerWidth > 900 ? 68 : 60) : 0;
-      if (window.scrollY < top) els.browse.scrollIntoView({ behavior: REDUCED ? "auto" : "smooth", block: "start" });
-    }
+    if (!same || !REDUCED) scrollToBrowse();
   }
 
   let debounce;
   function applyQuery(q) {
     if (q === state.query) return;
     state.query = q;
+    if (state.tab === "live") {
+      state.live.q = q;
+      els.liveQuery.value = q;
+    }
     load(true);
   }
 
@@ -836,7 +1107,58 @@
     els.grid.addEventListener("click", (e) => {
       const card = e.target.closest(".card");
       if (!card) return;
-      openDetail(card.dataset.type, Number(card.dataset.id));
+      // Channel ids are longer than a JS number can hold — keep them as text.
+      openDetail(card.dataset.type, card.dataset.type === "live" ? card.dataset.id : Number(card.dataset.id));
+    });
+
+    els.animeBar.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-anime-cat]");
+      if (!chip || chip.dataset.animeCat === state.animeCat) return;
+      state.animeCat = chip.dataset.animeCat;
+      load(true);
+      scrollToBrowse();
+    });
+
+    let liveDebounce = 0;
+    function readLiveFilters() {
+      state.live.q = els.liveQuery.value.trim();
+      state.live.category = els.liveCategory.value;
+      state.live.country = els.liveCountry.value;
+      state.live.status = els.liveStatus.value;
+      if (state.tab === "live") {
+        state.query = state.live.q;
+        els.searchInput.value = state.live.q;
+        els.searchClear.hidden = !state.live.q;
+      }
+    }
+    const onLiveType = () => {
+      readLiveFilters();
+      clearTimeout(liveDebounce);
+      liveDebounce = setTimeout(() => { if (state.tab === "live") load(true); }, 360);
+    };
+    const onLivePick = () => {
+      readLiveFilters();
+      clearTimeout(liveDebounce);
+      if (state.tab === "live") load(true);
+    };
+    els.liveQuery.addEventListener("input", onLiveType);
+    [els.liveCategory, els.liveCountry, els.liveStatus].forEach((s) => s.addEventListener("change", onLivePick));
+    els.liveReset.addEventListener("click", () => {
+      state.live = { q: "", category: "", country: "", status: "", sort: "name" };
+      els.liveQuery.value = "";
+      els.liveCategory.value = "";
+      els.liveCountry.value = "";
+      els.liveStatus.value = "";
+      state.query = "";
+      els.searchInput.value = "";
+      els.searchClear.hidden = true;
+      if (state.tab === "live") load(true);
+      els.liveQuery.focus({ preventScroll: true });
+    });
+    els.backToLive.addEventListener("click", () => {
+      playerCommand("live", []);
+      els.backToLive.hidden = true;
+      els.playerLive.classList.remove("is-behind");
     });
 
     els.heroDots.addEventListener("click", (e) => {
@@ -852,7 +1174,7 @@
     els.heroWatch.addEventListener("click", () => {
       const m = state.featured[state.heroIndex];
       if (!m) return;
-      if (m.type === "tv" || state.offline) openDetail(m.type, m.id);
+      if (m.type !== "movie" || state.offline) openDetail(m.type, m.id);
       else openPlayer(m);
     });
     els.heroInfo.addEventListener("click", () => {
@@ -868,8 +1190,26 @@
     els.episodeSel.addEventListener("change", () => {
       state.episode = Number(els.episodeSel.value);
     });
+    els.audioSel.addEventListener("change", () => {
+      state.audio = els.audioSel.value === "dub" ? "dub" : "sub";
+    });
     els.sheetWatch.addEventListener("click", () => {
       if (state.detail) openPlayer(state.detail);
+    });
+
+    // Live player events come back through Tako's postMessage bridge.
+    window.addEventListener("message", (event) => {
+      if (event.source !== els.playerFrame.contentWindow) return;
+      const msg = event.data;
+      if (!msg || msg.tako !== 1 || msg.kind !== "event") return;
+      if (state.playerType !== "live") return;
+      if (msg.name === "progress" && msg.data) {
+        const behind = Boolean(msg.data.live) && Number(msg.data.behind) > 0;
+        els.backToLive.hidden = !behind;
+        els.playerLive.classList.toggle("is-behind", behind);
+      } else if (msg.name === "error") {
+        showToast("That channel seems to be off the air — try another one.");
+      }
     });
 
     els.welcomeOk.addEventListener("click", closeWelcome);

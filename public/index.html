@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>zekeispeak — find something worth watching</title>
-  <meta name="description" content="zekeispeak — discover movies and series, then watch them in the Tako player. Trending films, popular series, top rated picks and search." />
+  <meta name="description" content="zekeispeak — discover movies, series, anime and live TV channels, then watch them in the Tako player. Trending picks, top rated shelves and search." />
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#060509" />
   <meta name="application-name" content="zekeispeak" />
@@ -20,8 +20,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://image.tmdb.org" />
+  <link rel="preconnect" href="https://s4.anilist.co" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3" />
+  <link rel="stylesheet" href="/styles.css?v=4" />
 </head>
 <body>
 
@@ -52,11 +53,13 @@
       <button class="nav-link" type="button" data-tab="movies">Movies</button>
       <button class="nav-link" type="button" data-tab="tv">TV</button>
       <button class="nav-link" type="button" data-tab="top">Top rated</button>
+      <button class="nav-link" type="button" data-tab="anime">Anime</button>
+      <button class="nav-link" type="button" data-tab="live">Live TV</button>
     </nav>
 
     <form class="search" id="searchForm" role="search" autocomplete="off">
       <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.4 4.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <input id="searchInput" type="search" name="q" placeholder="Search titles…" aria-label="Search movies and series" spellcheck="false" />
+      <input id="searchInput" type="search" name="q" placeholder="Search titles…" aria-label="Search titles" spellcheck="false" />
       <button class="search-x" id="searchClear" type="button" aria-label="Clear search" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       </button>
@@ -112,6 +115,41 @@
         <button class="tab" type="button" data-tab="movies" role="tab">Movies</button>
         <button class="tab" type="button" data-tab="tv" role="tab">TV</button>
         <button class="tab" type="button" data-tab="top" role="tab">Top rated</button>
+        <button class="tab" type="button" data-tab="anime" role="tab">Anime</button>
+        <button class="tab" type="button" data-tab="live" role="tab">Live TV</button>
+      </div>
+
+      <div class="chip-row" id="animeBar" role="tablist" aria-label="Anime shelves" hidden>
+        <button class="chip is-on" type="button" role="tab" aria-selected="true" data-anime-cat="trending">Trending</button>
+        <button class="chip" type="button" role="tab" aria-selected="false" data-anime-cat="popular">Popular</button>
+        <button class="chip" type="button" role="tab" aria-selected="false" data-anime-cat="top">Top rated</button>
+        <button class="chip" type="button" role="tab" aria-selected="false" data-anime-cat="season">This season</button>
+        <button class="chip" type="button" role="tab" aria-selected="false" data-anime-cat="movies">Movies</button>
+      </div>
+
+      <div class="live-bar" id="liveBar" hidden>
+        <label class="select live-search">
+          <span>Search channels</span>
+          <input id="liveQuery" type="search" maxlength="100" placeholder="BBC, ESPN, news…" autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="select">
+          <span>Category</span>
+          <select id="liveCategory"><option value="">All categories</option></select>
+        </label>
+        <label class="select">
+          <span>Country</span>
+          <select id="liveCountry"><option value="">All countries</option></select>
+        </label>
+        <label class="select">
+          <span>Status</span>
+          <select id="liveStatus">
+            <option value="">On air &amp; unchecked</option>
+            <option value="online">Online only</option>
+            <option value="unknown">Unchecked only</option>
+            <option value="all">All channels</option>
+          </select>
+        </label>
+        <button class="btn btn-ghost live-reset" id="liveReset" type="button" hidden>Reset filters</button>
       </div>
 
       <div class="grid" id="grid" aria-live="polite"></div>
@@ -137,7 +175,7 @@
       </span>
       <span>zekeispeak</span>
     </div>
-    <p>Discovery from TMDB · Player by Tako</p>
+    <p>Films &amp; series from TMDB · Anime from AniList · Live channels &amp; player by Tako</p>
   </footer>
 
   <!-- Detail sheet -->
@@ -157,13 +195,20 @@
           <p class="sheet-overview" id="sheetOverview"></p>
 
           <div class="sheet-controls" id="sheetControls" hidden>
-            <label class="select">
+            <label class="select" id="seasonWrap">
               <span>Season</span>
               <select id="seasonSel"></select>
             </label>
-            <label class="select">
+            <label class="select" id="episodeWrap">
               <span>Episode</span>
               <select id="episodeSel"></select>
+            </label>
+            <label class="select" id="audioWrap" hidden>
+              <span>Audio</span>
+              <select id="audioSel">
+                <option value="sub">Subtitled</option>
+                <option value="dub">Dubbed</option>
+              </select>
             </label>
           </div>
 
@@ -184,9 +229,14 @@
       <div class="player-now">
         <span class="player-dot" aria-hidden="true"></span>
         <span class="player-title" id="playerTitle"></span>
+        <span class="player-live" id="playerLive" hidden><i aria-hidden="true"></i>Live</span>
         <span class="player-route">Tako</span>
       </div>
       <div class="player-tools">
+        <button class="back-live" id="backToLive" type="button" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4h4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Back to live</span>
+        </button>
         <a class="icon-btn" id="playerOpen" target="_blank" rel="noopener" aria-label="Open in new tab" title="Open in new tab">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5M19 5l-8 8M11 6H7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </a>
@@ -216,13 +266,13 @@
       <h2 class="welcome-title" id="welcomeTitle">zekeispeak <span>Movies</span></h2>
       <p class="welcome-text" id="welcomeText">Hope you have a great experience here.</p>
       <button class="btn btn-primary welcome-ok" id="welcomeOk" type="button">Let’s go</button>
-      <p class="welcome-foot">Trending films · Popular series · Top rated</p>
+      <p class="welcome-foot">Films · Series · Anime · Live TV</p>
     </section>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/config.js?v=3"></script>
-  <script src="/app.js?v=3"></script>
+  <script src="/config.js?v=4"></script>
+  <script src="/app.js?v=4"></script>
 </body>
 </html>

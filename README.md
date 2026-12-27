@@ -1,12 +1,13 @@
 # zekeispeak — v2
 
-Movie & TV discovery site with a real watch path. Catalog comes from TMDB through a
-server-side proxy; playback goes through the **Tako player relay** (`playerProxy`)
-mounted at `/stream/*` with the app key kept on the server.
+Movie, TV, anime and live TV discovery site with a real watch path. Films and series come
+from TMDB through a server-side proxy, anime comes from AniList, and live channels come from
+Tako's Live TV API; playback goes through the **Tako player relay** (`playerProxy`) mounted
+at `/stream/*` with the app key kept on the server.
 
 ![desktop preview](docs/preview-grid.png)
 
-More: [hero @1440](docs/preview-desktop.png) · [detail sheet](docs/preview-detail.png) · [first-visit welcome](docs/preview-welcome.png) · [continue watching](docs/preview-continue.png) · [live Tako player loaded](docs/preview-player-loaded.png) · [live playback](docs/preview-player-live.png) · [player error state](docs/preview-player-error.png) · [mobile home](docs/preview-mobile-home.png) · [mobile welcome](docs/preview-mobile-welcome.png) · [mobile detail](docs/preview-mobile-detail.png) · [mobile continue watching](docs/preview-mobile-continue.png)
+More: [hero @1440](docs/preview-desktop.png) · [detail sheet](docs/preview-detail.png) · [first-visit welcome](docs/preview-welcome.png) · [continue watching](docs/preview-continue.png) · [anime shelf](docs/preview-anime.png) · [anime detail](docs/preview-anime-sheet.png) · [live TV](docs/preview-live.png) · [live Tako player loaded](docs/preview-player-loaded.png) · [live playback](docs/preview-player-live.png) · [player error state](docs/preview-player-error.png) · [mobile home](docs/preview-mobile-home.png) · [mobile welcome](docs/preview-mobile-welcome.png) · [mobile detail](docs/preview-mobile-detail.png) · [mobile continue watching](docs/preview-mobile-continue.png) · [mobile anime](docs/preview-mobile-anime.png) · [mobile live TV](docs/preview-mobile-live.png)
 
 Repo: <https://github.com/justRic/zekeispeak-movies> (`justRic/zekeispeak-movies`). It needs a Node host (or `npm start` locally) — GitHub Pages alone can't run `server.mjs` or the relay.
 
@@ -15,9 +16,11 @@ Repo: <https://github.com/justRic/zekeispeak-movies> (`justRic/zekeispeak-movies
 | Piece | Before | Now |
 | --- | --- | --- |
 | Movies | 20 hard-coded entries in `app.js` | Live TMDB catalog (`/api/catalog`: trending, popular movies/series, top rated, search, details) with the old 20 as offline fallback |
-| Server | None (static zip) | `server.mjs` — zero-dependency Node HTTP server: static files, TMDB proxy, Tako relay |
-| Video | "Watch" buttons did nothing | Detail sheet → season/episode pickers for series → player overlay loading `<PLAYER_BASE>/play/…` through the relay |
-| Continue watching | None | Horizontal rail of films and series you opened, with watch time, season/episode badge, resume and remove — saved in `localStorage` |
+| Anime | None | **Anime** shelf: AniList catalog (trending, popular, top rated, this season, movies, search, details) through `/api/catalog?feed=anime…`; episode + Sub/Dub pickers; plays `/stream/play/anime/<anilistId>/<episode>?audio=sub\|dub` |
+| Live TV | None | **Live TV** shelf: Tako channels (6,000+) with search, category, country and status filters, online indicators and a `Live` pill in the player bar; plays `/stream/play/live/<channelId>?autoplay=true` |
+| Server | None (static zip) | `server.mjs` — zero-dependency Node HTTP server: static files, TMDB + AniList + Live TV proxies, Tako relay |
+| Video | "Watch" buttons did nothing | Detail sheet → season/episode pickers for series (episode + audio for anime) → player overlay loading `<PLAYER_BASE>/play/…` through the relay |
+| Continue watching | None | Horizontal rail of films, series and anime you opened, with watch time, badge (`S1 · E4` / `Ep 3 · Dub`), resume and remove — saved in `localStorage`. Live channels are not recorded (no progress to resume) |
 | Welcome | None | One-time “Welcome to zekeispeak Movies” card on first visit |
 | Key handling | — | `TAKO_KEY` travels only in `x-tako-proxy` from server → Tako. Never in HTML/JS |
 | Icons | Text only | Inline SVG play mark + favicon (`public/favicon.svg`), star/score badges, series chips, per-type icons, monogram fallback when a poster fails |
@@ -28,7 +31,7 @@ Repo: <https://github.com/justRic/zekeispeak-movies> (`justRic/zekeispeak-movies
 
 ```
 zekeispeak/
-├─ server.mjs            Node 18.17+ server (static + /api/catalog + relay mount)
+├─ server.mjs            Node 18.17+ server (static + /api/catalog: TMDB/AniList/Live TV + relay mount)
 ├─ player-proxy.mjs      Tako relay (playerProxy, playerBase, isPlayerPath) — as supplied
 ├─ package.json          type: module, start script
 ├─ .env                  secrets for this machine (NOT for a repo/CDN)
@@ -37,7 +40,7 @@ zekeispeak/
 │  ├─ index.html         page shell
 │  ├─ config.js          public browser config (playerBase, catalogEndpoint)
 │  ├─ styles.css         theme
-│  ├─ app.js             catalog, search, detail sheet, welcome card, continue watching, player overlay
+│  ├─ app.js             catalog, search, detail sheet, anime + live shelves, welcome card, continue watching, player overlay
 │  ├─ favicon.svg        app icon
 │  └─ og.png             social share image (1200×630)
 ├─ .gitignore            ignores .env and logs — `.env` is never committed
@@ -102,6 +105,77 @@ heading) whenever the browser has saved entries and no search is active. Shown i
 - **Caveats** — clearing site data or using another browser/device starts empty; watch time is wall
   clock while the overlay is open, not Tako’s internal playback position (the embed is cross-origin,
   so its `<video>` isn’t readable).
+- **Anime entries** — same rail and rules, with an `Ep 3 · Dub` badge (the audio track and episode
+  are kept so resume reopens the same cut). Continue Watching rows carry `type: "anime"`.
+
+## Anime
+
+New **Anime** nav link / shelf tab (`data-tab="anime"`). Tako plays anime by AniList numeric id and
+has no catalog listing of its own, so the shelf is sourced from the public **AniList GraphQL API**
+(`https://graphql.anilist.co`, no key) through `server.mjs` — the browser never calls AniList
+directly. Shown in [`docs/preview-anime.png`](docs/preview-anime.png),
+[`docs/preview-anime-sheet.png`](docs/preview-anime-sheet.png) and
+[`docs/preview-mobile-anime.png`](docs/preview-mobile-anime.png).
+
+- **Sub-shelves** — chips under the tabs switch the `feed=anime` category: `trending`
+  (`TRENDING_DESC`), `popular` (`POPULARITY_DESC`), `top` (`SCORE_DESC`), `season` (current
+  season + year, by popularity) and `movies` (`format: MOVIE`). 24 per page, `Load more` pages
+  through up to 100 (AniList's cap). Cards show an `Anime` badge, score, year and first genre;
+  the hero rotates through titles that have a banner image.
+- **Detail sheet** — `feed=details&type=anime&id=<anilistId>` fills in the synopsis (HTML
+  stripped, trailing `(Source: …)` / `[Written by …]` credits trimmed), format, episode count,
+  airing status, main studio and genres. Controls: **Episode** select (1…episode count; long
+  shows are capped at the count AniList reports) and **Audio** select (`Subtitled` / `Dubbed`,
+  default Sub). `type: "anime"` is handled before the TMDB key guard in `handleCatalog`.
+- **Playback** — `/stream/play/anime/<anilistId>/<episode>?audio=sub|dub` (relay `HEAD` first, as
+  with films/series). The player bar reads `Title · Ep 3 · Dub`. AniList seasons are separate ids,
+  so there is no season selector — the player handles episode navigation within the id.
+- **Search** — on the Anime tab the header search becomes “Search anime…” and hits
+  `feed=search&type=anime&q=…` (`SEARCH_MATCH`, up to 100 results) instead of TMDB. The anime
+  chips hide while a search is active and return when it clears. The `title` search feed is
+  still `feed=search&q=` for movies + series.
+- **Caching / fallback** — list results cached 60 s, details 10 min (200-key in-memory map); a
+  stale copy is served if AniList returns an error. If a request fails, the Anime shelf shows an
+  empty state + toast rather than the built-in film list (those 20 are the movie/TV fallback).
+
+## Live TV
+
+New **Live TV** nav link / shelf tab (`data-tab="live"`). Channel data comes from Tako's
+`GET /stream/live/*` endpoints, proxied through `server.mjs` so `TAKO_KEY` stays server-side.
+Shown in [`docs/preview-live.png`](docs/preview-live.png) and
+[`docs/preview-mobile-live.png`](docs/preview-mobile-live.png).
+
+- **Shelf** — `feed=live` wraps `GET /stream/live/channels` with `page`, `per_page` (24; max 100),
+  `category`, `country` (2-letter), `language`, `q`, `status` (`online` / `unknown` / `offline`;
+  default from Tako excludes offline) and `sort` (`name` / `country`). 24 channels per page,
+  `More channels` pages through the result set. Channel **ids are strings** (19-digit values —
+  never coerced to JS Number).
+- **Cards** — 16:10 tiles with the channel’s flag emoji (renders as the two-letter code on
+  Windows), an `Online` / `Unchecked` / `Offline` pill, channel name and `Country · Category`.
+  No poster art exists in Tako’s list response, so tiles use a per-channel gradient picked from
+  the id.
+- **Filters** — a filter bar under the tabs: channel-name search (`q`, debounced 360 ms),
+  category select (28 categories with counts) and country select (170 countries with counts),
+  both loaded once from `feed=live_meta` (`/stream/live/categories` + `/stream/live/countries`,
+  cached 30 min), status select and a `Reset filters` button. The header search on the Live TV
+  tab also searches channels (`q`), mirroring the live filter input; hints show the total
+  (`6,517 channels …`, `47 channels match these filters`, `Searching live channels`).
+- **Detail sheet** — compact variant (`.sheet.is-live`): no poster/synopsis, just the channel
+  name, `Flag Country · Category · 1080p · Online/Unchecked`. `Watch now` plays directly.
+- **Playback** — `/stream/play/live/<channelId>?autoplay=true`. The player bar shows a red `Live`
+  pill while watching. Tako posts `progress` events with `{ live: true, behind: <seconds> }`; when
+  `behind > 0` the pill turns amber and a `Back to live` button appears, which sends the
+  player-bridge command `{ tako: 1, kind: "command", name: "live", args: [] }` to the iframe
+  (`targetOrigin: location.origin`) and hides the button. The `message` listener only accepts
+  events whose `event.source === playerFrame.contentWindow`. Off-air channels can still open;
+  an `error` event shows a toast (“off the air — try another one”).
+- **Not in Continue watching** — live has no saved position (`progress` carries `behind`, not a
+  timeline), so live channels are neither written to nor resumed from the rail.
+- **Limits / errors** — Tako caps `per_page` at 1000 and 64 concurrent requests per viewer
+  address; the proxy clamps `per_page` to 100 and cleans every filter. Tako `429`/`503`
+  (restart) → `503 { error: "unavailable", retryAfter }` with `Retry-After`; `404` (live off) →
+  `404 { error: "not_found" }`; invalid filter (`422`) → `400`. `server.mjs` adds its own
+  12 s timeout on the upstream channel calls.
 
 ## Run
 
@@ -117,12 +191,15 @@ I verified the server with portable Node 22 in `%TEMP%\opencode\node-portable\..
 `.env` is read at boot. Required values:
 
 ```ini
-TAKO_KEY=...                    # filled in
+TAKO_KEY=...                    # filled in — relay + Live TV
 API_ORIGIN=https://tako.lyra.zip
-TMDB_KEY=...                    # filled in
+TMDB_KEY=...                    # filled in — movies/TV catalog
 PORT=8787
 HOST=127.0.0.1
 ```
+
+Anime needs no key (AniList is public); Live TV reuses `TAKO_KEY` + `API_ORIGIN`, so `.env.example`
+is unchanged. On Vercel, don't set `HOST`/`PORT` — the platform provides them.
 
 ### API_ORIGIN
 
@@ -140,8 +217,13 @@ rewrites the embed redirect onto your own `/stream/embed/*`.
 | `GET /api/catalog?feed=trending&type=all&window=week&page=1` | Trending |
 | `GET /api/catalog?feed=list&type=movie&category=popular` | `popular`, `top_rated`, `now_playing`, `upcoming`; tv: `popular`, `top_rated`, `on_the_air`, `airing_today` |
 | `GET /api/catalog?feed=search&q=dune&page=1` | Multi search (movies + series) |
+| `GET /api/catalog?feed=search&type=anime&q=one%20piece&page=1` | Anime search via AniList (`SEARCH_MATCH`) |
 | `GET /api/catalog?feed=details&type=tv&id=1399` | Full detail + seasons/episode counts |
-| `GET /api/health` | `{ ok, takoKey, apiOrigin, tmdb, playerBase }` |
+| `GET /api/catalog?feed=details&type=anime&id=16498` | Anime detail (AniList id) |
+| `GET /api/catalog?feed=anime&category=trending&page=1` | Anime shelf: `trending`, `popular`, `top`, `season`, `movies` |
+| `GET /api/catalog?feed=live&category=News&country=US&q=&status=online&sort=name&page=1` | Live channels via Tako (`category`, `country`, `language`, `q`, `status`, `sort`, `page`, `per_page` ≤ 100) |
+| `GET /api/catalog?feed=live_meta` | Live filter menus: categories + countries with channel counts |
+| `GET /api/health` | `{ ok, takoKey, apiOrigin, tmdb, anime, live, playerBase }` |
 | `GET/HEAD/POST /stream/*` | Tako relay via `playerProxy()` |
 
 `PLAYER_BASE` (env) may move the relay (`/watch`, `/media/player`, …). If you change it,
@@ -152,9 +234,11 @@ automatically by `server.mjs`. `SITE_URL` (optional) enables the canonical link,
 ## How playback is wired
 
 1. A card opens the detail sheet (details are fetched lazily for runtime, seasons,
-   episode counts).
-2. Series get Season / Episode selects. Movies use `/stream/play/movie/1003596`;
-   series use `/stream/play/tv/224377/1/1` (season/episode in the path, never shown in the UI).
+   episode counts; live channels skip the fetch — the list item already has every field).
+2. Series get Season / Episode selects, anime gets Episode / Audio selects (Sub/Dub), live
+   channels get none. Movies use `/stream/play/movie/1003596`; series use
+   `/stream/play/tv/224377/1/1`; anime uses `/stream/play/anime/16498/3?audio=dub`; live uses
+   `/stream/play/live/<channelId>?autoplay=true` (paths never shown in the UI).
 3. “Watch now” does a `HEAD` on that path first (15 s timeout). If the relay answers 2xx,
    the player iframe loads the same path; otherwise the overlay shows the status code and a
    plain message (“That title isn’t available right now” on 404, connection message otherwise).
@@ -213,6 +297,39 @@ automatically by `server.mjs`. `SITE_URL` (optional) enables the canonical link,
   resuming from the rail opened the player bar as `Eshref Tek · S1 E2`; `×` removed one card and
   focused the next, `Clear all` hid the rail and wrote `[]`. Mobile with touch emulation: 390 px
   wide, no overflow, 232 px cards, play badge `opacity 1` and remove `0.94` via `.is-touch`.
+- **Anime + Live TV** (fresh headless Chrome profile, local server, real upstreams):
+  - `/api/catalog?feed=anime` → 200 for all five categories (24 items/page, 100 pages cap);
+    `feed=search&type=anime&q=one piece` → 200 (ONE PIECE first); `feed=details&type=anime&id=21`
+    → 200 with 1180 episodes, synopsis stripped of HTML; `id=52991` → 404 `{ error: "not_found" }`.
+  - Browser: Anime tab painted 24 cards with `Anime` badge, chips switched shelves
+    (`Trending anime` → `Popular anime` → `This season’s anime`), hero became `Attack on Titan`
+    with `Featured anime`; header search `one piece` hit the anime feed and hid the chips; detail
+    sheet showed `2013 · TV · 25 episodes · Finished · WIT STUDIO · Action, Drama, Fantasy · ★ 8.5`
+    with Episode + Audio selects; picking Episode 3 + Dubbed loaded
+    `/stream/play/anime/16498/3?audio=dub` (`HEAD` 2xx → iframe, `Takin…` spin cleared) and
+    wrote a Continue Watching card `Ep 3 · Dub` / `Anime · just started`; resuming it from the
+    rail reopened `Attack on Titan · Ep 3 · Dub` on the same path. `HEAD` probes through the local
+    relay for `/stream/play/anime/21/1?audio=sub|dub` and `/stream/play/anime/154587/1` all
+    answered `302` to `/stream/embed/<token>`.
+  - Live TV: `/api/catalog?feed=live` → 200 (24 of 6,517 default channels, `page`/`pages`/`total`,
+    `per_page` clamped), `feed=live_meta` → 28 categories + 170 countries. Browser: Live TV tab
+    painted 24 channel tiles (`Online`/`Unchecked` pills, country code tiles), filter bar loaded
+    29 category options (incl. All) + 171 country options; `News` + `US` → 47 matches; live
+    channel search `abc` → `ABC News Live` (and mirrored into the header input); reset restored
+    the full shelf; `More channels` → 48 cards; bogus query `zzzzqqqxx` → `No channels match`
+    empty state; channel sheet is the compact `.sheet.is-live` variant (no poster/overview);
+    `Watch now` loaded `/stream/play/live/9993200092139524269?autoplay=true` with the `Live` pill
+    showing and did **not** add a Continue Watching entry; a simulated in-frame `progress` event
+    (`live: true, behind: 14`, `source === iframe.contentWindow`) revealed `Back to live` and
+    turned the pill amber; clicking it hid the button, and `behind: 0` cleared the amber state.
+    `HEAD /stream/play/live/<id>?autoplay=true` via the relay answers `302 /stream/embed/…`.
+  - Mobile 390×844: Trending / Anime / Live TV tabs all `scrollWidth == 390` (no horizontal
+    overflow), anime grid 2 cols, live grid 2 cols, live filter bar stacks (search + status full
+    width, category + country side by side, 0 overflow), live sheet `[12, 378]` inside the
+    viewport, live player bar 390 px wide with `Live` pill and title fitting.
+  - Console: no errors or warnings during the full Anime + Live TV run.
+  - Vercel: `/api/health` reports `anime: true, live: true` once deployed; `feed=anime`,
+    `feed=live` and `feed=live_meta` are same-origin `/api/catalog` calls, so no new env vars.
 
 ## Notes
 

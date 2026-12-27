@@ -1,5 +1,5 @@
 // # zekeispeak server — file: server.mjs, runtime: Node 18.17+ (zero dependencies)
-// Static site + TMDB catalog proxy + Tako player relay mounted at <PLAYER_BASE>/* (default /stream).
+// Static site + TMDB catalog proxy + AniList anime catalog + Tako player relay mounted at <PLAYER_BASE>/* (default /stream).
 import http from "node:http";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
@@ -211,13 +211,279 @@ const LISTS = {
   tv: new Set(["popular", "top_rated", "on_the_air", "airing_today"]),
 };
 
+// ---------------------------------------------------------------------------
+// Anime catalog — AniList GraphQL (public, no key). Tako plays by AniList id.
+// ---------------------------------------------------------------------------
+const ANILIST_URL = "https://graphql.anilist.co";
+const ANIME_PER_PAGE = 24;
+const ANIME_LIST_TTL = 60 * 1000;
+const ANIME_DETAIL_TTL = 10 * 60 * 1000;
+const ANIME_CACHE_MAX = 200;
+const animeCache = new Map();
+
+const ANIME_FIELDS = `
+  id
+  title { romaji english native }
+  coverImage { extraLarge large }
+  bannerImage
+  format
+  episodes
+  duration
+  status
+  season
+  seasonYear
+  startDate { year }
+  averageScore
+  popularity
+  favourites
+  genres
+  description(asHtml: false)
+  studios(isMain: true) { nodes { name } }
+  nextAiringEpisode { episode timeUntilAiring }
+`;
+
+const ANIME_LIST_QUERY = `query ($page: Int, $perPage: Int, $sort: [MediaSort], $format: MediaFormat, $season: MediaSeason, $seasonYear: Int, $search: String) {
+  Page(page: $page, perPage: $perPage) {
+    pageInfo { currentPage lastPage hasNextPage }
+    media(type: ANIME, isAdult: false, sort: $sort, format: $format, season: $season, seasonYear: $seasonYear, search: $search) {
+      ${ANIME_FIELDS}
+    }
+  }
+}`;
+
+const ANIME_DETAIL_QUERY = `query ($id: Int) {
+  Media(id: $id, type: ANIME) { ${ANIME_FIELDS} }
+}`;
+
+const ANIME_CATS = {
+  trending: { sort: ["TRENDING_DESC"] },
+  popular: { sort: ["POPULARITY_DESC"] },
+  top: { sort: ["SCORE_DESC"] },
+  season: { sort: ["POPULARITY_DESC"], season: true },
+  movies: { sort: ["POPULARITY_DESC"], format: "MOVIE" },
+};
+
+function currentSeason() {
+  const now = new Date();
+  const month = now.getUTCMonth() + 1;
+  const season = month <= 3 ? "WINTER" : month <= 6 ? "SPRING" : month <= 9 ? "SUMMER" : "FALL";
+  return { season, seasonYear: now.getUTCFullYear() };
+}
+
+function stripHtml(value) {
+  return String(value || "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/\s+/g, " ")
+    // AniList synopses often end with a credit line; it reads as clutter on a shelf card.
+    .replace(/\s*\((?:Source|Sources):[^)]*\)\s*$/i, "")
+    .replace(/\s*\[Written by [^\]]*\]\s*$/i, "")
+    .trim();
+}
+
+function animeEpisodes(media) {
+  const known = Number(media.episodes) || 0;
+  if (known > 0) return known;
+  const next = Number(media.nextAiringEpisode && media.nextAiringEpisode.episode) || 0;
+  return next > 1 ? next - 1 : null;
+}
+
+function normalizeAnime(media) {
+  const titles = media.title || {};
+  const title = titles.english || titles.romaji || titles.native || "Untitled";
+  const altTitle = titles.romaji && titles.romaji !== title ? titles.romaji : "";
+  const score = Number(media.averageScore) || 0;
+  return {
+    key: `anime:${media.id}`,
+    id: media.id,
+    type: "anime",
+    title,
+    altTitle,
+    date: "",
+    year: media.seasonYear || (media.startDate && media.startDate.year) || null,
+    overview: stripHtml(media.description || ""),
+    poster: (media.coverImage && (media.coverImage.extraLarge || media.coverImage.large)) || null,
+    backdrop: media.bannerImage || (media.coverImage && (media.coverImage.extraLarge || media.coverImage.large)) || null,
+    rating: score > 0 ? Math.round(score) / 10 : null,
+    votes: media.favourites || media.popularity || 0,
+    genres: Array.isArray(media.genres) ? media.genres : [],
+    format: media.format || null,
+    episodes: animeEpisodes(media),
+    duration: Number(media.duration) || null,
+    status: media.status || "",
+    studios: ((media.studios && media.studios.nodes) || []).map((s) => s && s.name).filter(Boolean),
+  };
+}
+
+async function anilistRequest(query, variables) {
+  const r = await fetch(ANILIST_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(15000),
+  });
+  let data = null;
+  try { data = await r.json(); } catch { /* non-JSON upstream error */ }
+  if (!r.ok || !data || (Array.isArray(data.errors) && data.errors.length)) {
+    const err = new Error(`anilist ${r.status}${data && data.errors && data.errors[0] ? `: ${data.errors[0].message}` : ""}`);
+    err.status = r.status;
+    throw err;
+  }
+  return data.data;
+}
+
+// Short in-memory cache: spares AniList's rate limit, keeps a stale shelf to serve if it 429s.
+function cachedAnime(cacheKey, ttlMs, load) {
+  const now = Date.now();
+  const hit = animeCache.get(cacheKey);
+  if (hit && hit.exp > now) return Promise.resolve(hit.value);
+  return load()
+    .then((value) => {
+      if (animeCache.size >= ANIME_CACHE_MAX) animeCache.delete(animeCache.keys().next().value);
+      animeCache.set(cacheKey, { exp: now + ttlMs, value, staleUntil: now + Math.max(ttlMs * 30, 30 * 60 * 1000) });
+      return value;
+    })
+    .catch((err) => {
+      const stale = animeCache.get(cacheKey);
+      if (stale && stale.staleUntil > now) return stale.value;
+      throw err;
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Live TV catalog — Tako's channel list + filters, proxied so TAKO_KEY stays server-side.
+// ---------------------------------------------------------------------------
+const LIVE_TTL = 60 * 1000;
+const LIVE_META_TTL = 30 * 60 * 1000;
+const LIVE_STATUSES = new Set(["all", "online", "unknown", "offline"]);
+const LIVE_SORTS = new Set(["name", "country"]);
+
+function takoConfigured() {
+  return Boolean(TAKO_KEY && API_ORIGIN && !/^YOUR_/.test(API_ORIGIN));
+}
+
+async function takoLive(req, pathname, params) {
+  const target = new URL(API_ORIGIN + "/stream/live/" + pathname);
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") target.searchParams.set(k, String(v));
+  }
+  const headers = { "x-tako-proxy": TAKO_KEY, accept: "application/json" };
+  const ip = clientIp(req);
+  if (ip && /^[\x21-\x7e]{2,45}$/.test(ip)) headers["x-tako-viewer-ip"] = ip;
+  const r = await fetch(target, { headers, signal: AbortSignal.timeout(12000) });
+  let data = null;
+  try { data = await r.json(); } catch { /* non-JSON upstream error */ }
+  if (!r.ok) {
+    const err = new Error(`tako live ${r.status}: ${(data && data.error && data.error.message) || pathname}`);
+    err.status = r.status;
+    err.code = data && data.error && data.error.code;
+    err.retryAfter = r.headers.get("retry-after") || "";
+    throw err;
+  }
+  return data || {};
+}
+
+function cleanLiveFilters(url) {
+  const p = url.searchParams;
+  const out = { page: 1, per_page: 24, sort: "name" };
+  const page = parseInt(p.get("page") || "1", 10);
+  out.page = Number.isFinite(page) ? Math.min(Math.max(page, 1), 10000) : 1;
+  const perPage = parseInt(p.get("per_page") || "24", 10);
+  out.per_page = Number.isFinite(perPage) ? Math.min(Math.max(perPage, 1), 100) : 24;
+  const category = (p.get("category") || "").trim().slice(0, 40);
+  if (category) out.category = category;
+  const country = (p.get("country") || "").trim().toUpperCase().slice(0, 2);
+  if (/^[A-Z]{2}$/.test(country)) out.country = country;
+  const language = (p.get("language") || "").trim().toLowerCase();
+  if (/^[a-z]{2,3}$/.test(language)) out.language = language;
+  const q = (p.get("q") || "").trim().slice(0, 100);
+  if (q) out.q = q;
+  const status = (p.get("status") || "").trim().toLowerCase();
+  if (LIVE_STATUSES.has(status) && status !== "all") out.status = status;
+  const sort = (p.get("sort") || "name").trim().toLowerCase();
+  out.sort = LIVE_SORTS.has(sort) ? sort : "name";
+  return out;
+}
+
+function normalizeChannel(raw) {
+  const id = String(raw.id);
+  const name = String(raw.name || "Untitled channel");
+  return {
+    key: `live:${id}`,
+    id,
+    type: "live",
+    title: name,
+    name,
+    country: raw.country || "",
+    countryName: raw.country_name || "",
+    flag: raw.flag || "",
+    category: raw.category || "",
+    languages: Array.isArray(raw.languages) ? raw.languages.slice(0, 6) : [],
+    status: raw.status || "unknown",
+    height: Number(raw.height) || null,
+  };
+}
+
+async function handleLiveCatalog(req, res, url) {
+  const dump = (status, data, extra) => sendJson(res, status, data, extra);
+  if (!takoConfigured()) return dump(503, { error: "tako_not_configured", message: "Set TAKO_KEY and API_ORIGIN in .env" });
+  const feed = url.searchParams.get("feed");
+
+  try {
+    if (feed === "live_meta") {
+      const meta = await cachedAnime("live:meta", LIVE_META_TTL, async () => {
+        const [cats, countries] = await Promise.all([
+          takoLive(req, "categories", {}),
+          takoLive(req, "countries", {}),
+        ]);
+        return {
+          categories: (cats.categories || []).map((c) => ({ name: String(c.name || ""), channels: Number(c.channels) || 0 })).filter((c) => c.name),
+          countries: (countries.countries || []).map((c) => ({ code: String(c.code || ""), name: String(c.name || ""), flag: String(c.flag || ""), channels: Number(c.channels) || 0 })).filter((c) => c.code),
+        };
+      });
+      return dump(200, meta);
+    }
+
+    const filters = cleanLiveFilters(url);
+    const cacheKey = "live:channels:" + JSON.stringify(filters);
+    const raw = await cachedAnime(cacheKey, LIVE_TTL, () => takoLive(req, "channels", filters));
+    const channels = Array.isArray(raw.channels) ? raw.channels : [];
+    return dump(200, {
+      feed: "live",
+      page: Number(raw.page) || filters.page,
+      per_page: Number(raw.per_page) || filters.per_page,
+      total: Number(raw.total) || channels.length,
+      pages: Number(raw.pages) || 1,
+      updated_at: Number(raw.updated_at) || null,
+      filters,
+      items: channels.map(normalizeChannel),
+    });
+  } catch (err) {
+    const status = err && err.status;
+    if (status === 404) return dump(404, { error: "not_found" });
+    if (status === 422) return dump(400, { error: "bad_request", message: err.code || "invalid_request" });
+    if (status === 429 || status === 503) {
+      const retry = err.retryAfter ? { "retry-after": err.retryAfter } : {};
+      return dump(503, { error: "unavailable", retryAfter: Number(err.retryAfter) || 5 }, retry);
+    }
+    console.error("[live]", err?.message || err);
+    return dump(502, { error: "tako_unreachable" });
+  }
+}
+
 async function handleCatalog(req, res, url) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     return sendJson(res, 405, { error: "method_not_allowed" }, { allow: "GET, HEAD" });
   }
-  if (!TMDB_KEY) return sendJson(res, 503, { error: "tmdb_not_configured", message: "Set TMDB_KEY in .env" });
 
   const feed = url.searchParams.get("feed") || "trending";
+  if (feed === "live" || feed === "live_meta") return handleLiveCatalog(req, res, url);
   const page = Math.min(Math.max(parseInt(url.searchParams.get("page") || "1", 10) || 1, 1), 500);
   const dump = (status, data) => {
     const body = JSON.stringify(data);
@@ -231,6 +497,58 @@ async function handleCatalog(req, res, url) {
   };
 
   try {
+    if (feed === "anime") {
+      const category = url.searchParams.get("category") || "trending";
+      const cat = ANIME_CATS[category];
+      if (!cat) return sendJson(res, 400, { error: "bad_category" });
+      const vars = { page, perPage: ANIME_PER_PAGE, sort: cat.sort };
+      if (cat.format) vars.format = cat.format;
+      if (cat.season) Object.assign(vars, currentSeason());
+      const data = await cachedAnime(`list:${category}:${page}`, ANIME_LIST_TTL, () => anilistRequest(ANIME_LIST_QUERY, vars));
+      const info = (data && data.Page && data.Page.pageInfo) || {};
+      const items = ((data && data.Page && data.Page.media) || []).map(normalizeAnime);
+      return dump(200, {
+        feed,
+        category,
+        page: info.currentPage || page,
+        total_pages: Math.min(info.lastPage || 1, 100),
+        items,
+      });
+    }
+
+    if (feed === "search" && url.searchParams.get("type") === "anime") {
+      const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+      if (!q) return dump(200, { feed, page: 1, total_pages: 0, items: [] });
+      const vars = { page, perPage: ANIME_PER_PAGE, sort: ["SEARCH_MATCH"], search: q };
+      const data = await cachedAnime(`search:${q.toLowerCase()}:${page}`, ANIME_LIST_TTL, () => anilistRequest(ANIME_LIST_QUERY, vars));
+      const info = (data && data.Page && data.Page.pageInfo) || {};
+      const items = ((data && data.Page && data.Page.media) || []).map(normalizeAnime);
+      return dump(200, {
+        feed,
+        page: info.currentPage || page,
+        total_pages: Math.min(info.lastPage || 1, 100),
+        items,
+      });
+    }
+
+    if (feed === "details" && url.searchParams.get("type") === "anime") {
+      const id = parseInt(url.searchParams.get("id") || "", 10);
+      if (!Number.isFinite(id) || id <= 0) return sendJson(res, 400, { error: "bad_id" });
+      let data;
+      try {
+        data = await cachedAnime(`detail:${id}`, ANIME_DETAIL_TTL, () => anilistRequest(ANIME_DETAIL_QUERY, { id }));
+      } catch (err) {
+        if (err && err.status === 404) return sendJson(res, 404, { error: "not_found" });
+        throw err;
+      }
+      if (!data || !data.Media) return sendJson(res, 404, { error: "not_found" });
+      const item = normalizeAnime(data.Media);
+      item.runtime = Number(data.Media.duration) || null;
+      return dump(200, { feed, item });
+    }
+
+    if (!TMDB_KEY) return sendJson(res, 503, { error: "tmdb_not_configured", message: "Set TMDB_KEY in .env" });
+
     if (feed === "trending") {
       const type = ["all", "movie", "tv"].includes(url.searchParams.get("type")) ? url.searchParams.get("type") : "all";
       const win = url.searchParams.get("window") === "day" ? "day" : "week";
@@ -290,7 +608,8 @@ async function handleCatalog(req, res, url) {
     return sendJson(res, 400, { error: "bad_feed" });
   } catch (err) {
     console.error("[catalog]", feed, err?.message || err);
-    return sendJson(res, 502, { error: "tmdb_unreachable" });
+    const isAnime = feed === "anime" || url.searchParams.get("type") === "anime";
+    return sendJson(res, 502, { error: isAnime ? "anilist_unreachable" : "tmdb_unreachable" });
   }
 }
 
@@ -412,6 +731,8 @@ const server = http.createServer(async (req, res) => {
       takoKey: Boolean(TAKO_KEY),
       apiOrigin: Boolean(API_ORIGIN && !/^YOUR_/.test(API_ORIGIN)),
       tmdb: Boolean(TMDB_KEY),
+      anime: true,
+      live: takoConfigured(),
       playerBase: PLAYER_BASE,
     });
   }
