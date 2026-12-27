@@ -520,7 +520,7 @@ async function handleCatalog(req, res, url) {
   try {
     if (feed === "anime") {
       const category = url.searchParams.get("category") || "trending";
-      const cat = ANIME_CATS[category];
+      const cat = Object.hasOwn(ANIME_CATS, category) ? ANIME_CATS[category] : null;
       if (!cat) return sendJson(res, 400, { error: "bad_category" });
       const vars = { page, perPage: ANIME_PER_PAGE, sort: cat.sort };
       if (cat.format) vars.format = cat.format;
@@ -879,7 +879,12 @@ const server = http.createServer(async (req, res) => {
   // health stay reachable so the toggle can be turned back off. Static assets still load so
   // the cached /index.html shell can show its maintenance screen.
   const relayPath = isPlayerPath(url.pathname, PLAYER_BASE);
-  const pagePath = url.pathname === "/" || url.pathname === "/index.html";
+  // Compare the decoded, slash-trimmed, case-folded path so /%69ndex.html, /index%2ehtml,
+  // /index.html/ and /INDEX.HTML can't slip past the maintenance guard on any filesystem.
+  let printed = url.pathname;
+  try { printed = decodeURIComponent(printed); } catch { /* keep raw */ }
+  printed = path.posix.normalize(printed.replace(/\\/g, "/")).replace(/\/+$/, "").toLowerCase() || "/";
+  const pagePath = printed === "/" || printed === "/index.html";
   if (pagePath || relayPath || url.pathname === "/api/catalog") {
     const maint = await admin.maintenanceState();
     if (maint.enabled) {
@@ -899,6 +904,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, await admin.publicSettings());
   }
   if (url.pathname === "/api/health") {
+    if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 405, { error: "method_not_allowed" }, { allow: "GET, HEAD" });
     return sendJson(res, 200, {
       ok: true,
       takoKey: Boolean(TAKO_KEY),

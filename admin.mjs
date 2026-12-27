@@ -12,6 +12,7 @@ const BODY_MAX = 64 * 1024;
 const LOGIN_MAX_FAILS = 6;
 const LOGIN_WINDOW = 5 * 60 * 1000;
 const PIN_MAX = 5;
+const CATALOG_KEYS_MAX = 24;
 // Catalog art URLs are the only remote links that ever land in settings.json / the hero.
 const IMG_RE = /^https:\/\/(?:[a-z0-9-]+\.)*(?:tmdb\.org|anilist\.co)\//i;
 
@@ -766,7 +767,12 @@ export function createAdmin(opts) {
     storage: storageKind,
     maintenanceEnv,
     noteCatalog(feed) {
-      const key = String(feed || "trending").replace(/[^a-z_]/gi, "").slice(0, 24) || "other";
+      const key = String(feed || "trending").replace(/[^a-z_]/gi, "").toLowerCase().slice(0, 24) || "other";
+      // Arbitrary feed= values reach here before validation, so cap distinct buckets.
+      if (!(key in stats.catalog) && Object.keys(stats.catalog).length >= CATALOG_KEYS_MAX) {
+        stats.catalog.other = (stats.catalog.other || 0) + 1;
+        return;
+      }
       stats.catalog[key] = (stats.catalog[key] || 0) + 1;
     },
     async publicSettings() {
