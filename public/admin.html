@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#060509" />
+  <title>Admin · zekeispeak</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/admin.css?v=1" />
+</head>
+<body>
+
+  <!-- Locked / sign-in gate -->
+  <main class="gate" id="gate" hidden>
+    <section class="gate-card">
+      <span class="gate-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M8.6 5.2c0-.9.98-1.45 1.74-1L20 10.9a1.2 1.2 0 0 1 0 2.05l-9.66 6.8c-.76.45-1.74-.1-1.74-1V5.2Z" fill="currentColor"/></svg>
+      </span>
+      <p class="gate-kicker">zekeispeak</p>
+      <h1 class="gate-title" id="gateTitle">Admin</h1>
+      <p class="gate-text" id="gateText">Checking access…</p>
+      <form class="gate-form" id="loginForm" hidden autocomplete="off">
+        <label class="field">
+          <span>Password</span>
+          <input id="loginPassword" type="password" autocomplete="current-password" required />
+        </label>
+        <p class="gate-error" id="loginError" role="alert" hidden></p>
+        <button class="btn btn-primary gate-btn" id="loginBtn" type="submit">Unlock admin</button>
+      </form>
+      <a class="gate-link" href="/" target="_blank" rel="noopener">Open the site ↗</a>
+    </section>
+  </main>
+
+  <!-- Admin shell -->
+  <div class="shell" id="shell" hidden>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M8.6 5.2c0-.9.98-1.45 1.74-1L20 10.9a1.2 1.2 0 0 1 0 2.05l-9.66 6.8c-.76.45-1.74-.1-1.74-1V5.2Z" fill="currentColor"/></svg>
+        </span>
+        <span class="brand-name" id="brandName">zekeispeak</span>
+        <span class="chip chip-accent">Admin</span>
+      </div>
+      <div class="topbar-tools">
+        <span class="mode" id="modeChip">Local</span>
+        <a class="btn btn-ghost btn-sm" href="/" target="_blank" rel="noopener">View site ↗</a>
+        <button class="btn btn-ghost btn-sm" id="logoutBtn" type="button" hidden>Sign out</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <nav class="sidenav" aria-label="Admin sections">
+        <button class="nav-item is-on" type="button" data-section="overview" aria-current="page">Overview</button>
+        <button class="nav-item" type="button" data-section="site">Site &amp; welcome</button>
+        <button class="nav-item" type="button" data-section="featured">Hero picks</button>
+        <button class="nav-item" type="button" data-section="cache">Cache</button>
+        <button class="nav-item" type="button" data-section="logs">Logs</button>
+      </nav>
+
+      <main class="content">
+
+        <!-- ============================================================ Overview -->
+        <section class="section" id="sec-overview" data-section="overview" hidden>
+          <div class="sec-head">
+            <div>
+              <p class="kicker">Dashboard</p>
+              <h2>Overview</h2>
+              <p class="sub">Server status, configuration and quick catalog checks.</p>
+            </div>
+            <button class="btn btn-primary" id="diagBtn" type="button">Run checks</button>
+          </div>
+
+          <div class="stat-grid" id="statGrid"></div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Configuration</h3>
+              <span class="hint" id="overviewUpdated"></span>
+            </div>
+            <div class="kv" id="configList"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Diagnostics</h3>
+              <span class="hint" id="diagStamp">Not run yet</span>
+            </div>
+            <div class="check-list" id="diagList">
+              <p class="placeholder">Press <b>Run checks</b> to probe TMDB, AniList, Tako live, the player relay and settings storage.</p>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Catalog traffic</h3>
+              <span class="hint">Catalog requests by feed since boot</span>
+            </div>
+            <div class="meters" id="feedMeters"></div>
+          </div>
+        </section>
+
+        <!-- ============================================================ Site -->
+        <section class="section" id="sec-site" data-section="site" hidden>
+          <div class="sec-head">
+            <div>
+              <p class="kicker">Visitor-facing</p>
+              <h2>Site &amp; welcome</h2>
+              <p class="sub">Branding, shelves, announcement and the first-visit welcome card. Changes show up the next time the site loads.</p>
+            </div>
+          </div>
+
+          <div class="notice notice-warn" id="readOnlyNote" hidden>
+            Storage on this host is read-only — settings can’t be saved here. Locally they live in <code>data/settings.json</code>.
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h3>Branding</h3></div>
+            <div class="form-grid">
+              <label class="field span-2">
+                <span>Site name</span>
+                <input id="fSiteName" type="text" maxlength="40" placeholder="zekeispeak" autocomplete="off" />
+                <small>Shown in the header, footer and browser tab title.</small>
+              </label>
+              <label class="field">
+                <span>Default shelf</span>
+                <select id="fDefaultTab"></select>
+                <small>Where the site opens before anyone clicks a shelf.</small>
+              </label>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h3>Shelves</h3><span class="hint">Hide shelves visitors don’t need</span></div>
+            <div class="toggle-grid" id="fTabs">
+              <label class="check"><input id="tab-trending" type="checkbox" data-tab-toggle="trending" /><span>Trending</span></label>
+              <label class="check"><input id="tab-movies" type="checkbox" data-tab-toggle="movies" /><span>Movies</span></label>
+              <label class="check"><input id="tab-tv" type="checkbox" data-tab-toggle="tv" /><span>TV</span></label>
+              <label class="check"><input id="tab-top" type="checkbox" data-tab-toggle="top" /><span>Top rated</span></label>
+              <label class="check"><input id="tab-anime" type="checkbox" data-tab-toggle="anime" /><span>Anime</span></label>
+              <label class="check"><input id="tab-live" type="checkbox" data-tab-toggle="live" /><span>Live TV</span></label>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h3>Announcement</h3><span class="hint"><span id="announceCount">0</span>/280</span></div>
+            <label class="field">
+              <span>Message</span>
+              <textarea id="fAnnouncement" rows="2" maxlength="280" placeholder="Leave empty to hide the banner. Example: New — Live TV channels are here."></textarea>
+              <small>Floating notice at the bottom of the site. Visitors can dismiss it; changing the text shows it again.</small>
+            </label>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h3>Welcome card</h3></div>
+            <label class="check check-row-single"><input id="fWelcomeEnabled" type="checkbox" /><span>Show the welcome card on first visit</span></label>
+            <div class="form-grid" id="welcomeFields">
+              <label class="field"><span>Title</span><input id="fWelcomeTitle" type="text" maxlength="60" autocomplete="off" /></label>
+              <label class="field"><span>Accent word</span><input id="fWelcomeAccent" type="text" maxlength="30" placeholder="Movies" autocomplete="off" /></label>
+              <label class="field span-2"><span>Message</span><input id="fWelcomeText" type="text" maxlength="200" autocomplete="off" /></label>
+            </div>
+          </div>
+
+          <div class="sec-foot">
+            <span class="dirty" id="siteDirty" hidden>Unsaved changes</span>
+            <button class="btn btn-ghost" id="siteReset" type="button">Reset all to defaults</button>
+            <button class="btn btn-primary" id="siteSave" type="button">Save changes</button>
+          </div>
+        </section>
+
+        <!-- ============================================================ Featured -->
+        <section class="section" id="sec-featured" data-section="featured" hidden>
+          <div class="sec-head">
+            <div>
+              <p class="kicker">Hero</p>
+              <h2>Hero picks</h2>
+              <p class="sub">Pin up to five titles to replace the automatic hero rotation on every shelf except Live TV. Leave empty for automatic picks.</p>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h3>Pinned order</h3><span class="hint" id="pinCount">0 of 5</span></div>
+            <div class="pin-list" id="pinList"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h3>Add a title</h3><span class="hint">Searches the live catalog</span></div>
+            <form class="search-row" id="pinSearchForm" autocomplete="off">
+              <select id="pinSource" aria-label="Catalog to search">
+                <option value="tmdb">Movies &amp; TV</option>
+                <option value="anime">Anime</option>
+              </select>
+              <input id="pinQuery" type="search" placeholder="Search by title…" aria-label="Search titles to pin" spellcheck="false" />
+              <button class="btn btn-primary" id="pinSearchBtn" type="submit">Search</button>
+            </form>
+            <p class="form-msg" id="pinMsg" hidden></p>
+            <div class="pin-results" id="pinResults"></div>
+          </div>
+
+          <div class="sec-foot">
+            <span class="dirty" id="pinsDirty" hidden>Unsaved changes</span>
+            <button class="btn btn-primary" id="pinsSave" type="button">Save hero picks</button>
+          </div>
+        </section>
+
+        <!-- ============================================================ Cache -->
+        <section class="section" id="sec-cache" data-section="cache" hidden>
+          <div class="sec-head">
+            <div>
+              <p class="kicker">Server memory</p>
+              <h2>Cache</h2>
+              <p class="sub">Short-lived catalog answers kept in memory. Clear an entry to force a fresh upstream fetch on the next request.</p>
+            </div>
+            <div class="sec-actions">
+              <button class="btn btn-ghost" id="cacheRefresh" type="button">Refresh</button>
+              <button class="btn btn-danger" id="cacheClearAll" type="button">Clear all</button>
+            </div>
+          </div>
+
+          <div class="panel panel-flush">
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Key</th><th>Age</th><th>TTL</th><th>State</th><th><span class="sr-only">Actions</span></th></tr>
+                </thead>
+                <tbody id="cacheBody"></tbody>
+              </table>
+            </div>
+            <p class="placeholder pad" id="cacheEmpty" hidden>No cached entries right now — they refill as the site loads.</p>
+          </div>
+        </section>
+
+        <!-- ============================================================ Logs -->
+        <section class="section" id="sec-logs" data-section="logs" hidden>
+          <div class="sec-head">
+            <div>
+              <p class="kicker">Server output</p>
+              <h2>Logs</h2>
+              <p class="sub">Last 300 console lines since boot, newest first.</p>
+            </div>
+            <div class="sec-actions">
+              <label class="check check-inline"><input id="logsAuto" type="checkbox" checked /><span>Auto-refresh</span></label>
+              <button class="btn btn-ghost" id="logsRefresh" type="button">Refresh</button>
+              <button class="btn btn-danger" id="logsClear" type="button">Clear</button>
+            </div>
+          </div>
+
+          <div class="log-filters" id="logFilters" role="group" aria-label="Filter by level">
+            <button class="chip is-on" type="button" data-level="all">All</button>
+            <button class="chip" type="button" data-level="info">Info</button>
+            <button class="chip" type="button" data-level="warn">Warnings</button>
+            <button class="chip" type="button" data-level="error">Errors</button>
+          </div>
+          <div class="log-view" id="logView" tabindex="0" role="log" aria-label="Server logs"></div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/admin.js?v=1"></script>
+</body>
+</html>

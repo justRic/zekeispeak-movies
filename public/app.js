@@ -130,10 +130,112 @@
     player: $("player"), playerTitle: $("playerTitle"), playerLive: $("playerLive"), backToLive: $("backToLive"),
     playerSpin: $("playerSpin"), playerMsg: $("playerMsg"), playerFrame: $("playerFrame"),
     playerOpen: $("playerOpen"), playerClose: $("playerClose"),
-    welcome: $("welcome"), welcomeOk: $("welcomeOk"),
+    welcome: $("welcome"), welcomeOk: $("welcomeOk"), welcomeTitle: $("welcomeTitle"), welcomeText: $("welcomeText"),
+    announce: $("announce"), announceText: $("announceText"), announceClose: $("announceClose"),
     toast: $("toast"),
     searchForm: $("searchForm"), searchInput: $("searchInput"), searchClear: $("searchClear"),
   };
+
+  // ---------------------------------------------------------------- site settings
+  // Edited from /admin and stored server-side in data/settings.json. Defaults hold if unreachable.
+  const SITE_DEFAULTS = {
+    siteName: "zekeispeak",
+    announcement: "",
+    defaultTab: "trending",
+    enabledTabs: { trending: true, movies: true, tv: true, top: true, anime: true, live: true },
+    welcome: { enabled: true, title: "zekeispeak", accent: "Movies", text: "Hope you have a great experience here." },
+  };
+  const ANNOUNCE_KEY = "zekeispeak:announce-dismissed";
+  const site = {
+    siteName: SITE_DEFAULTS.siteName,
+    announcement: "",
+    defaultTab: "trending",
+    enabledTabs: { ...SITE_DEFAULTS.enabledTabs },
+    welcome: { ...SITE_DEFAULTS.welcome },
+    pinned: [],
+  };
+
+  function cleanPin(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    if (raw.type !== "movie" && raw.type !== "tv" && raw.type !== "anime") return null;
+    const id = Number(raw.id);
+    const title = String(raw.title || "").trim();
+    if (!Number.isFinite(id) || id <= 0 || !title) return null;
+    return {
+      ...raw,
+      id,
+      key: `${raw.type}:${Math.trunc(id)}`,
+      title,
+      year: raw.year ?? null,
+      overview: typeof raw.overview === "string" ? raw.overview : "",
+      genres: Array.isArray(raw.genres) ? raw.genres : [],
+      poster: typeof raw.poster === "string" ? raw.poster : null,
+      backdrop: typeof raw.backdrop === "string" ? raw.backdrop : null,
+      rating: Number(raw.rating) > 0 ? Number(raw.rating) : null,
+    };
+  }
+
+  function renderAnnounce() {
+    if (!els.announce) return;
+    let dismissed = "";
+    try { dismissed = localStorage.getItem(ANNOUNCE_KEY) || ""; } catch { /* storage blocked */ }
+    const show = Boolean(site.announcement) && dismissed !== site.announcement;
+    els.announce.hidden = !show;
+    if (show) els.announceText.textContent = site.announcement;
+  }
+
+  function applySiteSettings(data) {
+    if (!data || typeof data !== "object") return;
+    const name = String(data.siteName || "").trim().slice(0, 40) || SITE_DEFAULTS.siteName;
+    site.siteName = name;
+    document.querySelectorAll(".brand-word, .foot-brand > span:last-child, .boot-brand").forEach((el) => { el.textContent = name; });
+    const appName = document.querySelector('meta[name="application-name"]');
+    if (appName) appName.setAttribute("content", name);
+
+    if (data.enabledTabs && typeof data.enabledTabs === "object") {
+      for (const t of Object.keys(TABS)) site.enabledTabs[t] = data.enabledTabs[t] !== false;
+      if (!Object.values(site.enabledTabs).some(Boolean)) site.enabledTabs.trending = true;
+    }
+    document.querySelectorAll("[data-tab]").forEach((b) => {
+      const on = site.enabledTabs[b.dataset.tab] !== false;
+      b.hidden = !on;
+      b.disabled = !on;
+    });
+    const want = TABS[data.defaultTab] && site.enabledTabs[data.defaultTab] ? data.defaultTab : null;
+    if (want) site.defaultTab = want;
+    else if (!site.enabledTabs[site.defaultTab]) site.defaultTab = Object.keys(TABS).find((t) => site.enabledTabs[t]) || "trending";
+
+    const w = data.welcome && typeof data.welcome === "object" ? data.welcome : {};
+    site.welcome = {
+      enabled: w.enabled !== false,
+      title: String(w.title || "").trim().slice(0, 60) || name,
+      accent: w.accent === undefined ? SITE_DEFAULTS.welcome.accent : String(w.accent || "").trim().slice(0, 30),
+      text: String(w.text || "").trim().slice(0, 200) || SITE_DEFAULTS.welcome.text,
+    };
+    if (els.welcomeTitle) els.welcomeTitle.innerHTML = `${esc(site.welcome.title)}${site.welcome.accent ? ` <span>${esc(site.welcome.accent)}</span>` : ""}`;
+    if (els.welcomeText) els.welcomeText.textContent = site.welcome.text;
+
+    site.pinned = Array.isArray(data.pinned) ? data.pinned.map(cleanPin).filter(Boolean).slice(0, 5) : [];
+    site.announcement = String(data.announcement || "").trim().slice(0, 280);
+    renderAnnounce();
+  }
+
+  function loadSiteSettings() {
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : 0;
+    return fetch("/api/settings", {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      signal: ctrl ? ctrl.signal : undefined,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => { if (data) { try { applySiteSettings(data); } catch { /* keep defaults */ } } })
+      .catch(() => { /* defaults stand */ })
+      .finally(() => {
+        clearTimeout(timer);
+        if (site.enabledTabs[site.defaultTab]) state.tab = site.defaultTab;
+      });
+  }
 
   const ICON_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.4 5.3c0-.92.99-1.5 1.78-1.04l10.3 5.94a1.2 1.2 0 0 1 0 2.08l-10.3 5.94A1.2 1.2 0 0 1 8.4 17.2V5.3Z" fill="currentColor"/></svg>';
   const ICON_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9L12 3Z" fill="currentColor"/></svg>';
@@ -659,8 +761,8 @@
     }
 
     document.title = state.query
-      ? `“${state.query}” · zekeispeak`
-      : `${state.tab === "anime" ? animeCat.label : tab.label} · zekeispeak`;
+      ? `“${state.query}” · ${site.siteName}`
+      : `${state.tab === "anime" ? animeCat.label : tab.label} · ${site.siteName}`;
     renderContinue();
   }
 
@@ -681,11 +783,12 @@
   }
 
   function setFeatured(items) {
-    // Live channels carry no backdrop; they never take over the hero.
-    const eligible = items.filter((m) => m.type !== "live");
+    // Pinned hero picks (from /admin) win; otherwise live channels stay out and art leads.
+    const pinned = site.pinned.filter((m) => m.type !== "live");
+    const eligible = pinned.length ? pinned : items.filter((m) => m.type !== "live");
     if (!eligible.length) return;
     const withArt = eligible.filter((m) => m.backdrop);
-    state.featured = (withArt.length ? withArt : eligible).slice(0, 5);
+    state.featured = pinned.length ? eligible : (withArt.length ? withArt : eligible).slice(0, 5);
     state.heroIndex = 0;
     paintHero(false);
     scheduleHero();
@@ -707,7 +810,9 @@
 
     const apply = () => {
       els.heroArt.style.backgroundImage = m.backdrop ? `url("${m.backdrop.replace(/"/g, "%22")}")` : "none";
-      els.heroEyebrow.textContent = state.tab === "trending" ? "Trending this week" : state.tab === "anime" ? "Featured anime" : "Featured tonight";
+      els.heroEyebrow.textContent = site.pinned.length
+        ? "Featured pick"
+        : state.tab === "trending" ? "Trending this week" : state.tab === "anime" ? "Featured anime" : "Featured tonight";
       els.heroTitle.textContent = m.title;
       els.heroMeta.innerHTML = heroMetaHtml(m);
       els.heroOverview.textContent = m.overview || "No synopsis on file yet — press play and see for yourself.";
@@ -1088,7 +1193,7 @@
     let seen = false;
     try { seen = localStorage.getItem(WELCOME_KEY) === "1"; } catch { /* storage blocked */ }
     const force = new URLSearchParams(location.search).has("welcome");
-    if (seen && !force) return;
+    if (!force && (seen || !site.welcome.enabled)) return;
     clearTimeout(welcomeTimer);
     welcomeTimer = setTimeout(showWelcome, 550);
   }
@@ -1215,6 +1320,11 @@
     els.welcomeOk.addEventListener("click", closeWelcome);
     els.welcome.querySelectorAll("[data-welcome-close]").forEach((b) => b.addEventListener("click", closeWelcome));
 
+    if (els.announceClose) els.announceClose.addEventListener("click", () => {
+      try { localStorage.setItem(ANNOUNCE_KEY, site.announcement); } catch { /* storage blocked */ }
+      els.announce.hidden = true;
+    });
+
     els.sheet.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeSheet));
     els.moreBtn.addEventListener("click", () => load(false));
 
@@ -1281,5 +1391,5 @@
 
   renderContinue();
   bind();
-  load(true);
+  loadSiteSettings().then(() => load(true));
 })();

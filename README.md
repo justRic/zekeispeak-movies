@@ -7,7 +7,7 @@ at `/stream/*` with the app key kept on the server.
 
 ![desktop preview](docs/preview-grid.png)
 
-More: [hero @1440](docs/preview-desktop.png) · [detail sheet](docs/preview-detail.png) · [first-visit welcome](docs/preview-welcome.png) · [continue watching](docs/preview-continue.png) · [anime shelf](docs/preview-anime.png) · [anime detail](docs/preview-anime-sheet.png) · [live TV](docs/preview-live.png) · [live Tako player loaded](docs/preview-player-loaded.png) · [live playback](docs/preview-player-live.png) · [player error state](docs/preview-player-error.png) · [mobile home](docs/preview-mobile-home.png) · [mobile welcome](docs/preview-mobile-welcome.png) · [mobile detail](docs/preview-mobile-detail.png) · [mobile continue watching](docs/preview-mobile-continue.png) · [mobile anime](docs/preview-mobile-anime.png) · [mobile live TV](docs/preview-mobile-live.png)
+More: [hero @1440](docs/preview-desktop.png) · [detail sheet](docs/preview-detail.png) · [first-visit welcome](docs/preview-welcome.png) · [continue watching](docs/preview-continue.png) · [anime shelf](docs/preview-anime.png) · [anime detail](docs/preview-anime-sheet.png) · [live TV](docs/preview-live.png) · [live Tako player loaded](docs/preview-player-loaded.png) · [live playback](docs/preview-player-live.png) · [player error state](docs/preview-player-error.png) · [mobile home](docs/preview-mobile-home.png) · [mobile welcome](docs/preview-mobile-welcome.png) · [mobile detail](docs/preview-mobile-detail.png) · [mobile continue watching](docs/preview-mobile-continue.png) · [mobile anime](docs/preview-mobile-anime.png) · [mobile live TV](docs/preview-mobile-live.png) · [admin overview](docs/preview-admin.png) · [admin site settings](docs/preview-admin-site.png) · [admin mobile](docs/preview-admin-mobile.png) · [pinned hero + announcement](docs/preview-announce.png)
 
 Repo: <https://github.com/justRic/zekeispeak-movies> (`justRic/zekeispeak-movies`). It needs a Node host (or `npm start` locally) — GitHub Pages alone can't run `server.mjs` or the relay.
 
@@ -22,6 +22,7 @@ Repo: <https://github.com/justRic/zekeispeak-movies> (`justRic/zekeispeak-movies
 | Video | "Watch" buttons did nothing | Detail sheet → season/episode pickers for series (episode + audio for anime) → player overlay loading `<PLAYER_BASE>/play/…` through the relay |
 | Continue watching | None | Horizontal rail of films, series and anime you opened, with watch time, badge (`S1 · E4` / `Ep 3 · Dub`), resume and remove — saved in `localStorage`. Live channels are not recorded (no progress to resume) |
 | Welcome | None | One-time “Welcome to zekeispeak Movies” card on first visit |
+| Admin | None | `/admin` console: overview, diagnostics, site branding / announcement / shelves / welcome card, pinned hero picks, cache viewer, log ring — see [Admin panel](#admin-panel) |
 | Key handling | — | `TAKO_KEY` travels only in `x-tako-proxy` from server → Tako. Never in HTML/JS |
 | Icons | Text only | Inline SVG play mark + favicon (`public/favicon.svg`), star/score badges, series chips, per-type icons, monogram fallback when a poster fails |
 | Artwork | None | Real TMDB posters/backdrops, lazily loaded; monogram gradient behind every poster |
@@ -31,19 +32,24 @@ Repo: <https://github.com/justRic/zekeispeak-movies> (`justRic/zekeispeak-movies
 
 ```
 zekeispeak/
-├─ server.mjs            Node 18.17+ server (static + /api/catalog: TMDB/AniList/Live TV + relay mount)
+├─ server.mjs            Node 18.17+ server (static + /api/catalog: TMDB/AniList/Live TV + relay mount + /api/settings + /api/admin/*)
+├─ admin.mjs             admin console backend (auth, settings store, log ring, counters; zero dependencies)
 ├─ player-proxy.mjs      Tako relay (playerProxy, playerBase, isPlayerPath) — as supplied
 ├─ package.json          type: module, start script
 ├─ .env                  secrets for this machine (NOT for a repo/CDN)
 ├─ .env.example          template
+├─ data/                 runtime store (gitignored): settings.json written by /admin
 ├─ public/
 │  ├─ index.html         page shell
 │  ├─ config.js          public browser config (playerBase, catalogEndpoint)
 │  ├─ styles.css         theme
 │  ├─ app.js             catalog, search, detail sheet, anime + live shelves, welcome card, continue watching, player overlay
+│  ├─ admin.html         /admin console markup (served by server.mjs at /admin, never indexed)
+│  ├─ admin.css          admin console theme
+│  ├─ admin.js           admin console logic (gate, overview, settings, hero picks, cache, logs)
 │  ├─ favicon.svg        app icon
 │  └─ og.png             social share image (1200×630)
-├─ .gitignore            ignores .env and logs — `.env` is never committed
+├─ .gitignore            ignores .env, data/ and logs — `.env` is never committed
 └─ docs/                 screenshots from the running preview
 ```
 
@@ -63,7 +69,7 @@ zekeispeak/
   sheet/player/welcome card is open, or with `prefers-reduced-motion`. Dots reset the timer.
 - **Discovery** — dynamic `document.title` per tab/search, `og:*` / `twitter:*` / `color-scheme` meta,
   `<noscript>` notice, `og.png` (1200×630) share card, optional `SITE_URL` adds canonical,
-  `og:url`/`og:image` and `sitemap.xml`; `/robots.txt` is always served (disallows `/api/` and `/stream/`).
+  `og:url`/`og:image` and `sitemap.xml`; `/robots.txt` is always served (disallows `/api/`, `/stream/` and `/admin`).
 - **Perf** — gzip (cached in memory per file mtime) for HTML/CSS/JS/SVG/JSON, weak ETags with `304`
   on `If-None-Match`, hashed query cache-busting on CSS/JS, day-long cache for images/fonts,
   HTML/CSS/JS revalidate.
@@ -177,6 +183,59 @@ Shown in [`docs/preview-live.png`](docs/preview-live.png) and
   `404 { error: "not_found" }`; invalid filter (`422`) → `400`. `server.mjs` adds its own
   12 s timeout on the upstream channel calls.
 
+## Admin panel
+
+Open <http://127.0.0.1:8787/admin>. Dark purple console in the same visual language as the
+site — [`docs/preview-admin.png`](docs/preview-admin.png),
+[`docs/preview-admin-site.png`](docs/preview-admin-site.png),
+[`docs/preview-admin-mobile.png`](docs/preview-admin-mobile.png).
+
+- **Access** — on localhost (`127.0.0.1` / `::1`) `/admin` opens straight into local mode with
+  no password. Any other address needs `ADMIN_PASSWORD` set in the environment (locally in `.env`,
+  on Vercel under Project → Settings → Environment Variables, then redeploy). The password is
+  checked against `/api/admin/login`; success sets an `HttpOnly; SameSite=Strict` signed session
+  cookie (`zeke_admin`, 12 h, `Secure` when the request is HTTPS). 6 wrong passwords from one
+  address → `429` for 5 minutes. Without `ADMIN_PASSWORD`, `/admin` on a remote host answers
+  `403 { error: "admin_not_configured" }` and the gate explains how to unlock it. Every
+  non-GET admin call must carry `x-zeke-admin: 1` and a same-host `Origin` (browser fetches do;
+  cross-site forms and HTML form posts cannot) → otherwise `403`.
+- **Overview** — uptime, request / stream-relay / error counters, catalog calls by feed since
+  boot, runtime + memory, configuration checklist (Tako key, API origin, TMDB key, relay base,
+  site URL, admin mode, settings file writability — booleans only, never key values), settings
+  updated time. **Run checks** probes settings storage, TMDB, AniList, Tako live categories and the
+  player relay (`HEAD /stream/play/movie/550`) in parallel and reports ok / ms / detail per probe.
+- **Site & welcome** — site name (header, footer, browser tab title, welcome card default),
+  default shelf, which shelves (Trending / Movies / TV / Top rated / Anime / Live TV) are visible,
+  announcement bar text (max 280 chars; floating bottom-left notice with dismiss — changing the
+  text shows it again), welcome card toggle + title + accent word + message. Saved to
+  `data/settings.json` (atomic write, `DATA_DIR` overrides the folder). The public site reads
+  `GET /api/settings` at boot before its first catalog load; every field is re-validated
+  server-side on save (`admin.mjs` `coerceSettings` — tab ids whitelisted, at least one shelf and
+  a valid default stay on, text trimmed/control-stripped, limits enforced).
+- **Hero picks** — search TMDB movies/series or AniList anime through `/api/catalog`, pin up to 5
+  titles, reorder with ↑ / ↓, remove with ×. Pinned titles replace the automatic hero rotation on
+  every shelf except Live TV (eyebrow becomes `Featured pick`); the stored pin is a snapshot
+  (title, year, overview, poster/backdrop, rating, genres, anime format/episodes/alt title) and
+  only `image.tmdb.org` / `*.anilist.co` art URLs are accepted. Clear all pins to return to
+  automatic picks.
+- **Cache** — lists in-memory anime catalog entries (`key`, age, TTL, fresh/expired) plus the
+  `tmdb:genres` entry; clear one or all to force a fresh upstream fetch on the next request.
+- **Logs** — ring of the last 300 console lines since boot (newest first, levels info/warn/error,
+  filter chips, 3 s auto-refresh while the section is open, clear).
+- **Persistence & Vercel** — writes go to `data/settings.json` on the server filesystem
+  (`data/` is gitignored). Vercel's function filesystem is read-only/ephemeral: there the admin
+  console still opens (with `ADMIN_PASSWORD`), shows overview / diagnostics / cache / logs, and the
+  settings form shows a read-only notice with Save disabled; `PUT /api/admin/settings` answers
+  `503 { error: "settings_read_only" }`. To change site settings for a Vercel deployment, run the
+  server locally (or on a writable host) and commit/deploy the resulting settings, or host with a
+  persistent disk. The panel never exposes `TAKO_KEY`, `TMDB_KEY` or `ADMIN_PASSWORD` — only
+  configured/not booleans.
+- **Hardening** — `/admin` is served by `server.mjs` with `Cache-Control: no-store`,
+  `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`;
+  `/robots.txt` disallows `/admin`; JSON bodies capped at 64 KiB; settings writes use an
+  `.tmp` + rename; admin responses are `no-store` JSON. When the settings file changes on disk it
+  is re-read on the next request (mtime check).
+
 ## Run
 
 ```powershell
@@ -196,10 +255,14 @@ API_ORIGIN=https://tako.lyra.zip
 TMDB_KEY=...                    # filled in — movies/TV catalog
 PORT=8787
 HOST=127.0.0.1
+# ADMIN_PASSWORD=...            # optional locally (localhost needs none); required on any public host
+# DATA_DIR=data                 # optional — where settings.json lives (default ./data)
 ```
 
-Anime needs no key (AniList is public); Live TV reuses `TAKO_KEY` + `API_ORIGIN`, so `.env.example`
-is unchanged. On Vercel, don't set `HOST`/`PORT` — the platform provides them.
+Anime needs no key (AniList is public) and Live TV reuses `TAKO_KEY` + `API_ORIGIN`. The admin
+panel adds two optional values (`ADMIN_PASSWORD`, `DATA_DIR`), documented in `.env.example`. On
+Vercel, don't set `HOST`/`PORT` — the platform provides them; set `ADMIN_PASSWORD` there to unlock
+`/admin` remotely.
 
 ### API_ORIGIN
 
@@ -225,6 +288,15 @@ rewrites the embed redirect onto your own `/stream/embed/*`.
 | `GET /api/catalog?feed=live_meta` | Live filter menus: categories + countries with channel counts |
 | `GET /api/health` | `{ ok, takoKey, apiOrigin, tmdb, anime, live, playerBase }` |
 | `GET/HEAD/POST /stream/*` | Tako relay via `playerProxy()` |
+| `GET /api/settings` | Public site settings consumed at boot (name, announcement, tabs, welcome, pinned hero picks) |
+| `GET /admin` | Admin console page (`admin.html`, `no-store`, `noindex`, `DENY` framing); `/admin.html` → `302 /admin` |
+| `GET /api/admin/session` | `{ mode: "local" \| "password" \| "unconfigured", authed, local, passwordConfigured }` |
+| `POST /api/admin/login`, `POST /api/admin/logout` | Password sign-in (sets/clears `zeke_admin` cookie); login needs `x-zeke-admin: 1` |
+| `GET /api/admin/overview` | Uptime, counters, runtime, config checklist, catalog counts, cache/log counts |
+| `GET/PUT /api/admin/settings`, `POST /api/admin/settings/reset` | Read / save / reset settings (PUT: `{ settings }`, `503` if storage is read-only) |
+| `GET /api/admin/cache`, `POST /api/admin/cache/clear` | List cache entries / clear one (`{ key }`) or all (`{}`) |
+| `GET /api/admin/logs?limit=300`, `POST /api/admin/logs/clear` | Log ring / clear |
+| `GET /api/admin/diag` | Live upstream + storage probes (TMDB, AniList, Tako live, relay, settings dir) |
 
 `PLAYER_BASE` (env) may move the relay (`/watch`, `/media/player`, …). If you change it,
 also set `playerBase` in `public/config.js`; `base` is passed into `playerProxy`
@@ -330,13 +402,50 @@ automatically by `server.mjs`. `SITE_URL` (optional) enables the canonical link,
   - Console: no errors or warnings during the full Anime + Live TV run.
   - Vercel: `/api/health` reports `anime: true, live: true` once deployed; `feed=anime`,
     `feed=live` and `feed=live_meta` are same-origin `/api/catalog` calls, so no new env vars.
+- **Admin panel** (local server, fresh headless Chrome profile):
+  - Local mode: `/admin` opened straight into the console (`Local mode`, no sign-out button),
+    overview showed 4 stat cards + 11 configuration rows, `Run checks` returned 5 OK rows
+    (Settings storage writable, TMDB 19 genres, AniList reachable, Tako live 27 categories,
+    Player relay 302 → embed redirect).
+  - Site & welcome: changed site name to `zeke cinema`, announcement, default shelf → Anime,
+    hid TV, edited welcome title/accent/message → saved → `data/settings.json` matched; the
+    welcome title input followed the site name while untouched and kept its custom value once
+    edited. Public site on a fresh profile: brand/footer/tab title used `zeke cinema`, active
+    tab was Anime, TV tab `hidden`+`disabled`, announcement bar visible, welcome card showed
+    the custom title/accent/message; after dismissing the welcome and the announcement,
+    reload kept the welcome hidden, kept the announcement dismissed, and still opened on Anime.
+  - Hero picks: searched `dune` (TMDB, 12 results), pinned Dune, Breaking Bad and Attack on Titan
+    (Anime source), reordered, saved; public hero became `Dune` with eyebrow `Featured pick`,
+    3 hero dots (`Dune`, `Attack on Titan`, `Breaking Bad`). Cache listed
+    `search:attack on titan:1` + `tmdb:genres`, `Clear all` emptied it; Logs showed the 7 boot +
+    admin lines newest-first, error filter → “No lines at this level.”, Clear emptied it.
+  - Mobile 390×844: overview, site, hero picks, cache, logs all `scrollWidth == 390` (0 overflow).
+  - Password mode (`ADMIN_PASSWORD` set, separate test server on :8789): anonymous
+    `/api/admin/overview` + `/api/admin/settings` → `401`; login without `x-zeke-admin` → `403`;
+    wrong password → `401 { error: "bad_password" }`; 6 wrong → `429` with `Retry-After: 300`;
+    correct password → `200` + `zeke_admin=v1.…; HttpOnly; SameSite=Strict; Max-Age=43200; Secure`
+    (with `x-forwarded-proto: https`); bad/no cookie → `401`; browser gate focused the password
+    field, showed “Wrong password. Try again.”, signed in (`Signed in` chip, Sign out visible,
+    `document.cookie` empty), Sign out returned to the gate with the field cleared.
+  - Read-only storage (`DATA_DIR` pointing at a file): `/api/admin/settings` reported
+    `writable: false`, `PUT` and `reset` → `503 { error: "settings_read_only" }`, storage
+    diagnostic `FAIL`; browser showed the read-only notice and disabled Save / Reset / Save hero
+    picks.
+  - Cross-site guard: `PUT /api/admin/settings` with no `x-zeke-admin` header → `403`, with a
+    foreign `Origin: https://evil.example` → `403`. `/admin` → `200` with
+    `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`,
+    `Referrer-Policy: no-referrer`; `/admin.html` → `302 /admin`; `/robots.txt` disallows
+    `/admin`. Zero console errors during the admin run.
 
 ## Notes
 
 - The catalog API is the old movie-site TMDB key; it is server-side now. Rotate it if
   you ever exposed it.
 - `.env` contains the Tako relay key — don't put this folder on a public CDN or commit
-  `.env`. `.env.example` is the shareable copy.
+  `.env`. `.env.example` is the shareable copy. If you set `ADMIN_PASSWORD` for `/admin`, keep
+  it in `.env` (or the host's env vars), never in `public/`.
+- `data/settings.json` is local runtime state written by `/admin` (gitignored). Delete it to
+  return to defaults, or use **Reset all to defaults** in the console.
 - If Tako's dashboard gives you a different mount path than `/stream`, keep
   `TAKO_BASE = "/stream"` in `player-proxy.mjs` (Tako's side) and only change
   `PLAYER_BASE` (your side) — `playerProxy` already maps between them.

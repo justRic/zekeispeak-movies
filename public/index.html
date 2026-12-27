@@ -22,7 +22,7 @@
   <link rel="preconnect" href="https://image.tmdb.org" />
   <link rel="preconnect" href="https://s4.anilist.co" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4" />
+  <link rel="stylesheet" href="/styles.css?v=5" />
 </head>
 <body>
 
@@ -270,9 +270,18 @@
     </section>
   </div>
 
+  <!-- Optional site announcement (edited from /admin) -->
+  <div class="announce" id="announce" role="status" hidden>
+    <span class="announce-dot" aria-hidden="true"></span>
+    <p class="announce-text" id="announceText"></p>
+    <button class="announce-x" id="announceClose" type="button" aria-label="Dismiss announcement">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/config.js?v=4"></script>
-  <script src="/app.js?v=4"></script>
+  <script src="/app.js?v=5"></script>
 </body>
 </html>

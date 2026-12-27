@@ -1,7 +1,7 @@
 // # zekeispeak server — file: server.mjs, runtime: Node 18.17+ (zero dependencies)
 // Static site + TMDB catalog proxy + AniList anime catalog + Tako player relay mounted at <PLAYER_BASE>/* (default /stream).
 import http from "node:http";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { gzipSync } from "node:zlib";
 import { playerProxy, playerBase, isPlayerPath } from "./player-proxy.mjs";
+import { createAdmin } from "./admin.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -32,6 +33,8 @@ const TAKO_KEY = (process.env.TAKO_KEY || "").trim();
 const TMDB_KEY = (process.env.TMDB_KEY || "").trim();
 const PLAYER_BASE = playerBase(process.env.PLAYER_BASE || "/stream");
 const SITE_URL = (process.env.SITE_URL || "").trim().replace(/\/+$/, "");
+const DATA_DIR = path.resolve(ROOT, process.env.DATA_DIR || "data");
+const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || "").trim();
 const HAS_OG = existsSync(path.join(PUBLIC_DIR, "og.png"));
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const IMG_BASE = "https://image.tmdb.org/t/p";
@@ -89,6 +92,7 @@ function clientIp(req) {
 // /stream/* — everything Tako's player needs, relayed by playerProxy()
 // ---------------------------------------------------------------------------
 async function handlePlayer(req, res) {
+  admin.stats.stream++;
   const host = req.headers.host || `localhost:${PORT}`;
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
@@ -346,7 +350,7 @@ function cachedAnime(cacheKey, ttlMs, load) {
   return load()
     .then((value) => {
       if (animeCache.size >= ANIME_CACHE_MAX) animeCache.delete(animeCache.keys().next().value);
-      animeCache.set(cacheKey, { exp: now + ttlMs, value, staleUntil: now + Math.max(ttlMs * 30, 30 * 60 * 1000) });
+      animeCache.set(cacheKey, { at: now, exp: now + ttlMs, value, staleUntil: now + Math.max(ttlMs * 30, 30 * 60 * 1000) });
       return value;
     })
     .catch((err) => {
@@ -483,6 +487,7 @@ async function handleCatalog(req, res, url) {
   }
 
   const feed = url.searchParams.get("feed") || "trending";
+  admin.noteCatalog(feed);
   if (feed === "live" || feed === "live_meta") return handleLiveCatalog(req, res, url);
   const page = Math.min(Math.max(parseInt(url.searchParams.get("page") || "1", 10) || 1, 1), 500);
   const dump = (status, data) => {
@@ -614,6 +619,115 @@ async function handleCatalog(req, res, url) {
 }
 
 // ---------------------------------------------------------------------------
+// Admin API + site settings (see admin.mjs)
+// ---------------------------------------------------------------------------
+function cacheList() {
+  const now = Date.now();
+  const entries = [];
+  for (const [key, entry] of animeCache) {
+    const at = Number(entry.at) || now;
+    entries.push({
+      key,
+      ageSec: Math.max(0, Math.round((now - at) / 1000)),
+      ttlSec: Math.max(1, Math.round(((Number(entry.exp) || now) - at) / 1000)),
+      expired: Number(entry.exp) <= now,
+    });
+  }
+  if (genreCache) {
+    entries.push({
+      key: "tmdb:genres",
+      ageSec: Math.max(0, Math.round((now - (genreCache.exp - GENRE_TTL)) / 1000)),
+      ttlSec: Math.round(GENRE_TTL / 1000),
+      expired: genreCache.exp <= now,
+    });
+  }
+  return entries.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+function cacheClear(key) {
+  if (key === "tmdb:genres") {
+    const had = Boolean(genreCache);
+    genreCache = null;
+    return { cleared: had ? 1 : 0, genre: had };
+  }
+  if (key) return { cleared: animeCache.delete(key) ? 1 : 0, genre: false };
+  const cleared = animeCache.size + (genreCache ? 1 : 0);
+  animeCache.clear();
+  genreCache = null;
+  return { cleared, genre: true };
+}
+
+async function runDiagnostics() {
+  const checks = [];
+  const timed = async (name, fn) => {
+    const t0 = Date.now();
+    try {
+      const detail = await fn();
+      checks.push({ name, ok: true, ms: Date.now() - t0, detail: String(detail || "ok") });
+    } catch (err) {
+      checks.push({ name, ok: false, ms: Date.now() - t0, detail: String((err && err.message) || err).slice(0, 200) });
+    }
+  };
+  await Promise.all([
+    timed("Settings storage", async () => {
+      mkdirSync(DATA_DIR, { recursive: true });
+      const probe = path.join(DATA_DIR, `.diag-${process.pid}`);
+      writeFileSync(probe, "ok");
+      unlinkSync(probe);
+      return "data directory is writable";
+    }),
+    timed("TMDB catalog", async () => {
+      if (!TMDB_KEY) throw new Error("TMDB_KEY is not set");
+      const data = await tmdb("/genre/movie/list");
+      return `${(data.genres || []).length} genres`;
+    }),
+    timed("AniList catalog", async () => {
+      const data = await anilistRequest("query { Page(perPage: 1) { media(type: ANIME, isAdult: false) { id } } }", {});
+      if (!data || !data.Page || !data.Page.media || !data.Page.media.length) throw new Error("empty answer");
+      return "reachable";
+    }),
+    timed("Tako live API", async () => {
+      if (!takoConfigured()) throw new Error("TAKO_KEY or API_ORIGIN is not set");
+      const data = await takoLive({ headers: {}, socket: {} }, "categories", {});
+      return `${(data.categories || []).length} categories`;
+    }),
+    timed("Player relay", async () => {
+      if (!TAKO_KEY || !API_ORIGIN) throw new Error("TAKO_KEY or API_ORIGIN is not set");
+      const r = await fetch(API_ORIGIN + "/stream/play/movie/550", {
+        method: "HEAD",
+        headers: { "x-tako-proxy": TAKO_KEY },
+        redirect: "manual",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (r.status === 401 || r.status === 403) throw new Error(`key rejected (${r.status})`);
+      return `upstream answered ${r.status}${r.status >= 300 && r.status < 400 ? " → embed redirect" : ""}`;
+    }),
+  ]);
+  return checks;
+}
+
+const admin = createAdmin({
+  root: ROOT,
+  dataDir: DATA_DIR,
+  password: ADMIN_PASSWORD,
+  playerBase: PLAYER_BASE,
+  apiOrigin: API_ORIGIN,
+  hasTakoKey: Boolean(TAKO_KEY),
+  hasTmdbKey: Boolean(TMDB_KEY),
+  siteUrl: SITE_URL,
+  hooks: {
+    cacheList,
+    cacheClear,
+    genreCached: () => Boolean(genreCache),
+    diag: runDiagnostics,
+  },
+});
+admin.attachConsole();
+console.log(ADMIN_PASSWORD
+  ? "[zekeispeak] admin: /admin (password required)"
+  : "[zekeispeak] admin: /admin (localhost only - set ADMIN_PASSWORD to unlock remotely)");
+
+// ---------------------------------------------------------------------------
 // Static files from ./public
 // ---------------------------------------------------------------------------
 const COMPRESSIBLE = new Set([".html", ".css", ".js", ".mjs", ".svg", ".json", ".txt", ".xml", ".webmanifest"]);
@@ -672,8 +786,28 @@ async function handleStatic(req, res, url) {
     "x-frame-options": "SAMEORIGIN",
   };
 
+  // Admin page: never cached, never indexed, never framed. The API behind it enforces auth.
+  if (pathname === "/admin" || pathname === "/admin/" || pathname === "/admin/index.html") {
+    let html;
+    try { html = await readFile(path.join(PUBLIC_DIR, "admin.html")); }
+    catch { return sendJson(res, 404, { error: "not_found" }); }
+    return sendStatic(req, res, 200, {
+      ...baseHeaders,
+      "content-type": "text/html; charset=utf-8",
+      "content-length": html.length,
+      "cache-control": "no-store",
+      "x-robots-tag": "noindex, nofollow",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+    }, html);
+  }
+  if (pathname === "/admin.html") {
+    res.writeHead(302, { location: "/admin", "cache-control": "no-store" });
+    return res.end();
+  }
+
   if (pathname === "/robots.txt") {
-    const lines = ["User-agent: *", "Allow: /", "Disallow: /stream/", "Disallow: /api/"];
+    const lines = ["User-agent: *", "Allow: /", "Disallow: /stream/", "Disallow: /api/", "Disallow: /admin"];
     if (SITE_URL) lines.push("", `Sitemap: ${SITE_URL}/sitemap.xml`);
     const body = lines.join("\n") + "\n";
     return sendStatic(req, res, 200, { ...baseHeaders, "content-type": "text/plain; charset=utf-8", "content-length": Buffer.byteLength(body), "cache-control": "public, max-age=3600" }, body);
@@ -719,12 +853,18 @@ async function handleStatic(req, res, url) {
 
 // ---------------------------------------------------------------------------
 const server = http.createServer(async (req, res) => {
+  admin.stats.requests++;
   let url;
   try { url = new URL(req.url, `http://${req.headers.host || "localhost"}`); }
   catch { return sendJson(res, 400, { error: "bad_url" }); }
 
   if (isPlayerPath(url.pathname, PLAYER_BASE)) return handlePlayer(req, res);
   if (url.pathname === "/api/catalog") return handleCatalog(req, res, url);
+  if (url.pathname === "/api/settings") {
+    if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 405, { error: "method_not_allowed" }, { allow: "GET, HEAD" });
+    return sendJson(res, 200, admin.publicSettings());
+  }
+  if (url.pathname === "/api/admin" || url.pathname.startsWith("/api/admin/")) return admin.handle(req, res, url);
   if (url.pathname === "/api/health") {
     return sendJson(res, 200, {
       ok: true,

@@ -11,3 +11,6 @@ Thumbs.db
 
 # Dependencies (the server itself has none)
 node_modules/
+
+# Admin settings store (data/settings.json) — per-machine, never committed
+data/

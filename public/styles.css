@@ -1539,6 +1539,66 @@ code {
   text-align: center;
 }
 
+/* ------------------------------------------------------------------ announcement */
+.announce {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 85;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(400px, calc(100vw - 40px));
+  padding: 12px 12px 12px 14px;
+  border-radius: 14px;
+  background: rgba(20, 14, 32, 0.96);
+  border: 1px solid rgba(192, 132, 252, 0.3);
+  box-shadow: 0 20px 46px -16px rgba(0, 0, 0, 0.92), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  animation: announce-in 0.35s var(--ease) both;
+}
+.announce-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--accent-2);
+  box-shadow: 0 0 0 4px rgba(168, 85, 247, 0.18);
+}
+.announce-text {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+.announce-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: -2px -2px -2px 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  transition: color 0.15s, background 0.15s;
+}
+.announce-x:hover { color: var(--text); background: rgba(255, 255, 255, 0.07); }
+.announce-x:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.announce-x svg { width: 14px; height: 14px; display: block; }
+@keyframes announce-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@media (max-width: 720px) {
+  .announce { left: 12px; right: 12px; bottom: 12px; max-width: none; }
+}
+
 /* ------------------------------------------------------------------ toast */
 .toast {
   position: fixed;
