@@ -191,7 +191,11 @@ site — [`docs/preview-admin.png`](docs/preview-admin.png),
 [`docs/preview-admin-mobile.png`](docs/preview-admin-mobile.png).
 
 - **Access** — on localhost (`127.0.0.1` / `::1`) `/admin` opens straight into local mode with
-  no password. Any other address needs `ADMIN_PASSWORD` set in the environment (locally in `.env`,
+  no password, but only when the request really is loopback: socket peer is `127.0.0.1`/`::1`,
+  the `Host` header is `localhost` / `127.0.0.1` / `[::1]`, no proxy headers (`x-forwarded-*`,
+  `forwarded`, `x-real-ip`, `x-vercel-*`, `cf-connecting-ip`, …) arrived, and no cloud runtime env
+  (`VERCEL`, `NETLIFY`, `RENDER`, `RAILWAY_ENVIRONMENT`, `FLY_APP_NAME`, `DYNO`, …) is set. Behind
+  a proxy or on any host that forwards, local mode is off. Any other address needs `ADMIN_PASSWORD` set in the environment (locally in `.env`,
   on Vercel under Project → Settings → Environment Variables, then redeploy). The password is
   checked against `/api/admin/login`; success sets an `HttpOnly; SameSite=Strict` signed session
   cookie (`zeke_admin`, 12 h, `Secure` when the request is HTTPS). 6 wrong passwords from one
@@ -212,6 +216,20 @@ site — [`docs/preview-admin.png`](docs/preview-admin.png),
   `GET /api/settings` at boot before its first catalog load; every field is re-validated
   server-side on save (`admin.mjs` `coerceSettings` — tab ids whitelisted, at least one shelf and
   a valid default stay on, text trimmed/control-stripped, limits enforced).
+- **Maintenance mode** — the Maintenance section toggles the public site on/off. While ON, every
+  visitor request to `/`, `/index.html`, `/api/catalog` and `/stream/*` gets `503` with
+  `Cache-Control: no-store`, `Retry-After: 60`, `X-Robots-Tag: noindex, nofollow` and a
+  self-contained HTML page (`text/html; charset=utf-8`, meta refresh 60 s) showing the site
+  name and the maintenance message (max 280 chars, HTML-escaped, blank falls back to the default
+  line). `/api/catalog` and the relay answer JSON `{ error: "maintenance", message }` with `503`.
+  `/admin`, `/api/admin/*`, `/api/health` and `/api/settings` stay up (`/api/settings` includes
+  `maintenance: { enabled, message, forced }`). A signed-in admin's catalog search (Hero picks)
+  bypasses the catalog block via `x-zeke-admin: 1`. On the static-host path the public page's
+  `app.js` reads `maintenance` from `/api/settings` at boot (and on any catalog `503`), overlays a
+  full-screen maintenance card, polls `/api/settings` every 15 s and reloads when it turns off.
+  The admin console shows a maintenance banner + nav badge while ON, a live preview card, a dirty
+  marker, and a link to the public URL. `MAINTENANCE_MODE=1` (env) forces maintenance on for the
+  whole deployment (toggle locked in the UI, message still editable, badge reads “Forced ON”).
 - **Hero picks** — search TMDB movies/series or AniList anime through `/api/catalog`, pin up to 5
   titles, reorder with ↑ / ↓, remove with ×. Pinned titles replace the automatic hero rotation on
   every shelf except Live TV (eyebrow becomes `Featured pick`); the stored pin is a snapshot
@@ -223,18 +241,24 @@ site — [`docs/preview-admin.png`](docs/preview-admin.png),
 - **Logs** — ring of the last 300 console lines since boot (newest first, levels info/warn/error,
   filter chips, 3 s auto-refresh while the section is open, clear).
 - **Persistence & Vercel** — writes go to `data/settings.json` on the server filesystem
-  (`data/` is gitignored). Vercel's function filesystem is read-only/ephemeral: there the admin
-  console still opens (with `ADMIN_PASSWORD`), shows overview / diagnostics / cache / logs, and the
-  settings form shows a read-only notice with Save disabled; `PUT /api/admin/settings` answers
-  `503 { error: "settings_read_only" }`. To change site settings for a Vercel deployment, run the
-  server locally (or on a writable host) and commit/deploy the resulting settings, or host with a
-  persistent disk. The panel never exposes `TAKO_KEY`, `TMDB_KEY` or `ADMIN_PASSWORD` — only
-  configured/not booleans.
+  (`data/` is gitignored) unless a shared store is configured. Set `UPSTASH_REDIS_REST_URL` +
+  `UPSTASH_REDIS_REST_TOKEN` (Upstash Redis REST; legacy `KV_REST_API_URL` + `KV_REST_API_TOKEN`
+  also work) and settings live in Redis under `zekeispeak:settings:v1` instead — on localhost and
+  on Vercel alike, so the admin toggle sticks across deployments and cold starts. The store is
+  read through a 3 s in-memory cache; `GET /api/admin/settings` / overview / diagnostics report
+  `storage: "kv"` vs `"file"`. If Redis is unreachable, reads keep the last known settings and
+  saves answer `503 { error: "settings_store_unavailable" }` (nothing half-written). Without a
+  shared store on Vercel the function filesystem is read-only/ephemeral: the admin console still
+  opens (with `ADMIN_PASSWORD`), shows overview / diagnostics / cache / logs, and the settings
+  form shows a read-only notice with Save disabled; `PUT /api/admin/settings` answers
+  `503 { error: "settings_read_only" }`. The panel never exposes `TAKO_KEY`, `TMDB_KEY`,
+  `ADMIN_PASSWORD` or Redis tokens — only configured/not booleans.
 - **Hardening** — `/admin` is served by `server.mjs` with `Cache-Control: no-store`,
   `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`;
   `/robots.txt` disallows `/admin`; JSON bodies capped at 64 KiB; settings writes use an
-  `.tmp` + rename; admin responses are `no-store` JSON. When the settings file changes on disk it
-  is re-read on the next request (mtime check).
+  `.tmp` + rename; admin responses are `no-store` JSON. Login rate limiting is keyed by the real
+  client address (`x-real-ip`, else first `x-forwarded-for`, else socket). When the settings file
+  changes on disk it is re-read on the next request (mtime check).
 
 ## Run
 
@@ -257,12 +281,17 @@ PORT=8787
 HOST=127.0.0.1
 # ADMIN_PASSWORD=...            # optional locally (localhost needs none); required on any public host
 # DATA_DIR=data                 # optional — where settings.json lives (default ./data)
+# MAINTENANCE_MODE=0            # optional — 1/true/on/yes forces maintenance mode on
+# UPSTASH_REDIS_REST_URL=...    # optional — shared settings store (required for the toggle to stick on Vercel)
+# UPSTASH_REDIS_REST_TOKEN=...
 ```
 
 Anime needs no key (AniList is public) and Live TV reuses `TAKO_KEY` + `API_ORIGIN`. The admin
-panel adds two optional values (`ADMIN_PASSWORD`, `DATA_DIR`), documented in `.env.example`. On
-Vercel, don't set `HOST`/`PORT` — the platform provides them; set `ADMIN_PASSWORD` there to unlock
-`/admin` remotely.
+panel adds four optional values (`ADMIN_PASSWORD`, `DATA_DIR`, `MAINTENANCE_MODE`, Upstash REST
+pair), documented in `.env.example`. On Vercel, don't set `HOST`/`PORT` — the platform provides
+them; set `ADMIN_PASSWORD` there to unlock `/admin` remotely, and connect Upstash Redis
+(Storage → Upstash for Redis, or copy the REST URL + token into Environment Variables) so
+Maintenance mode can be toggled live; redeploy after changing env vars.
 
 ### API_ORIGIN
 
@@ -288,7 +317,7 @@ rewrites the embed redirect onto your own `/stream/embed/*`.
 | `GET /api/catalog?feed=live_meta` | Live filter menus: categories + countries with channel counts |
 | `GET /api/health` | `{ ok, takoKey, apiOrigin, tmdb, anime, live, playerBase }` |
 | `GET/HEAD/POST /stream/*` | Tako relay via `playerProxy()` |
-| `GET /api/settings` | Public site settings consumed at boot (name, announcement, tabs, welcome, pinned hero picks) |
+| `GET /api/settings` | Public site settings consumed at boot (name, announcement, tabs, welcome, pinned hero picks, `maintenance: { enabled, message, forced }`; stays `200` during maintenance) |
 | `GET /admin` | Admin console page (`admin.html`, `no-store`, `noindex`, `DENY` framing); `/admin.html` → `302 /admin` |
 | `GET /api/admin/session` | `{ mode: "local" \| "password" \| "unconfigured", authed, local, passwordConfigured }` |
 | `POST /api/admin/login`, `POST /api/admin/logout` | Password sign-in (sets/clears `zeke_admin` cookie); login needs `x-zeke-admin: 1` |
@@ -297,6 +326,11 @@ rewrites the embed redirect onto your own `/stream/embed/*`.
 | `GET /api/admin/cache`, `POST /api/admin/cache/clear` | List cache entries / clear one (`{ key }`) or all (`{}`) |
 | `GET /api/admin/logs?limit=300`, `POST /api/admin/logs/clear` | Log ring / clear |
 | `GET /api/admin/diag` | Live upstream + storage probes (TMDB, AniList, Tako live, relay, settings dir) |
+
+While maintenance mode is on, `/`, `/index.html`, `/api/catalog` and `/stream/*` answer `503`
+(HTML maintenance page, or `{ error: "maintenance", message }` for API/relay; a signed-in admin's
+catalog requests carrying `x-zeke-admin: 1` are let through). `/admin`, `/api/admin/*`,
+`/api/settings` and `/api/health` stay available.
 
 `PLAYER_BASE` (env) may move the relay (`/watch`, `/media/player`, …). If you change it,
 also set `playerBase` in `public/config.js`; `base` is passed into `playerProxy`
@@ -436,6 +470,30 @@ automatically by `server.mjs`. `SITE_URL` (optional) enables the canonical link,
     `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`,
     `Referrer-Policy: no-referrer`; `/admin.html` → `302 /admin`; `/robots.txt` disallows
     `/admin`. Zero console errors during the admin run.
+  - Loopback lockdown: `GET /api/admin/session` with `Host: zekeispeak-movies.vercel.app`,
+    `x-forwarded-for`, `x-vercel-id` (or cloud env like `VERCEL=1`) → `{ mode: "unconfigured",
+    authed: false, local: false }`, `/api/admin/overview` + `PUT /api/admin/settings` →
+    `403 { error: "admin_not_configured" }`; plain `127.0.0.1` / `localhost` still local mode.
+    Password-mode login rate limit keys on `x-real-ip` / `x-forwarded-for` (bad attempts from one
+    address do not lock out another), cookie `HttpOnly; SameSite=Strict; Secure` under https.
+  - Maintenance mode (local file store): toggling ON → `/` and `/index.html` `503` with
+    `no-store`, `Retry-After: 60`, `noindex` and the escaped message (XSS probe saved
+    `<script>` → rendered `&lt;script&gt;`; blank message fell back to default), HEAD matched,
+    `/api/catalog` + `/stream/*` `503 { error: "maintenance", message }`, `/api/settings` `200`
+    with `maintenance.enabled: true`, `/api/health` + `/admin` + `/api/admin/overview` stayed
+    `200`, admin `x-zeke-admin: 1` catalog search bypassed the block (12 rows); OFF restored
+    `200`. Admin UI: state card, switch, 280 counter, dirty chip, preview card, maintenance
+    banner + nav badge; mobile 390×844 0 overflow. Public static-host emulation (CDN
+    `index.html` + function): boot overlay rendered the message, poll reloaded into the live
+    site when turned off, and a catalog `503` mid-session popped the overlay with the new
+    message. `MAINTENANCE_MODE=1`: public `503`, `/api/settings` `maintenance.forced: true`,
+    switch disabled, env note shown, message still editable and applied. Zero console errors.
+  - Shared store (Upstash REST mock, separate server instance): overview/diag reported
+    `storage: "kv"` / `Upstash Redis (shared) · writable`, save wrote `zekeispeak:settings:v1` via
+    `SET`, maintenance page survived a restart, store outage → `PUT` `503
+    { error: "settings_store_unavailable" }` while the last known page stayed served, OFF restored
+    `200` and persisted. All three regression suites (`mobile-check`, `cw-test`,
+    `anime-live-test`) re-ran green afterwards.
 
 ## Notes
 

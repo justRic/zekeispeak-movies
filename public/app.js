@@ -144,6 +144,7 @@
     defaultTab: "trending",
     enabledTabs: { trending: true, movies: true, tv: true, top: true, anime: true, live: true },
     welcome: { enabled: true, title: "zekeispeak", accent: "Movies", text: "Hope you have a great experience here." },
+    maintenance: { enabled: false, message: "" },
   };
   const ANNOUNCE_KEY = "zekeispeak:announce-dismissed";
   const site = {
@@ -152,6 +153,7 @@
     defaultTab: "trending",
     enabledTabs: { ...SITE_DEFAULTS.enabledTabs },
     welcome: { ...SITE_DEFAULTS.welcome },
+    maintenance: { enabled: false, message: "" },
     pinned: [],
   };
 
@@ -215,9 +217,66 @@
     if (els.welcomeTitle) els.welcomeTitle.innerHTML = `${esc(site.welcome.title)}${site.welcome.accent ? ` <span>${esc(site.welcome.accent)}</span>` : ""}`;
     if (els.welcomeText) els.welcomeText.textContent = site.welcome.text;
 
+    const mm = data.maintenance && typeof data.maintenance === "object" ? data.maintenance : {};
+    site.maintenance = {
+      enabled: mm.enabled === true,
+      message: String(mm.message || "").trim().slice(0, 280),
+    };
+
     site.pinned = Array.isArray(data.pinned) ? data.pinned.map(cleanPin).filter(Boolean).slice(0, 5) : [];
     site.announcement = String(data.announcement || "").trim().slice(0, 280);
     renderAnnounce();
+  }
+
+  // Maintenance screen, shown when /api/settings reports maintenance on (covers static
+  // hosts where /index.html is served without hitting server.mjs). Polls settings and
+  // reloads once maintenance is turned off.
+  let maintTimer = 0;
+  function showMaintenance() {
+    if (!document.body.classList.contains("is-maint")) document.body.classList.add("is-maint");
+    const bootEl = $("boot");
+    if (bootEl) bootEl.hidden = true;
+    let view = $("maint");
+    if (!view) {
+      view = document.createElement("main");
+      view.id = "maint";
+      view.className = "maint";
+      view.innerHTML = `<section class="maint-card">
+        <div class="maint-brand">
+          <span class="maint-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8.6 5.2c0-.9.98-1.45 1.74-1L20 10.9a1.2 1.2 0 0 1 0 2.05l-9.66 6.8c-.76.45-1.74-.1-1.74-1V5.2Z" fill="currentColor"/></svg></span>
+          <span class="maint-name" id="maintName"></span>
+        </div>
+        <p class="maint-kicker">Maintenance</p>
+        <h1>We’re tuning things up.</h1>
+        <p class="maint-text" id="maintText"></p>
+        <div class="maint-bar" aria-hidden="true"><span></span></div>
+        <p class="maint-foot">This page checks again on its own — no need to reload.</p>
+        <button class="btn btn-primary maint-retry" id="maintRetry" type="button">Try again</button>
+      </section>`;
+      document.body.appendChild(view);
+      $("maintRetry").addEventListener("click", () => location.reload());
+    }
+    view.hidden = false;
+    $("maintName").textContent = site.siteName;
+    $("maintText").textContent = site.maintenance.message || "We’re doing a bit of maintenance. Back in a few minutes.";
+    document.title = `${site.siteName} — Maintenance`;
+    let robots = document.querySelector('meta[name="robots"]');
+    if (!robots) {
+      robots = document.createElement("meta");
+      robots.setAttribute("name", "robots");
+      document.head.appendChild(robots);
+    }
+    robots.setAttribute("content", "noindex, nofollow");
+    if (maintTimer) return;
+    maintTimer = setInterval(() => {
+      fetch("/api/settings", { headers: { accept: "application/json" }, cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const on = Boolean(d && d.maintenance && d.maintenance.enabled === true);
+          if (d && !on) location.reload();
+        })
+        .catch(() => { /* server unreachable — keep waiting */ });
+    }, 15000);
   }
 
   function loadSiteSettings() {
@@ -491,7 +550,19 @@
       if (v !== undefined && v !== null && v !== "") q.set(k, v);
     }
     const r = await fetch(`${CATALOG}?${q.toString()}`, { headers: { accept: "application/json" }, cache: "no-store" });
-    if (!r.ok) throw new Error("catalog " + r.status);
+    if (!r.ok) {
+      if (r.status === 503) {
+        let data = null;
+        try { data = await r.json(); } catch { /* not a maintenance body */ }
+        if (data && data.error === "maintenance") {
+          site.maintenance.enabled = true;
+          if (data.message) site.maintenance.message = String(data.message).trim().slice(0, 280);
+          showMaintenance();
+          throw new Error("maintenance");
+        }
+      }
+      throw new Error("catalog " + r.status);
+    }
     return r.json();
   }
 
@@ -571,6 +642,7 @@
       if (reset && !state.query && state.tab !== "live") setFeatured(state.items);
     } catch (err) {
       if (token !== loadToken) return;
+      if (site.maintenance.enabled || (err && err.message === "maintenance")) return;
       if (reset) {
         // The built-in film list only stands in for the TMDB shelves; anime and live say so plainly.
         if (state.tab === "anime" || state.tab === "live") {
@@ -593,6 +665,10 @@
     } finally {
       if (token === loadToken) {
         state.loading = false;
+        if (site.maintenance.enabled) {
+          showMaintenance();
+          return;
+        }
         render();
         finishBoot();
       }
@@ -1391,5 +1467,8 @@
 
   renderContinue();
   bind();
-  loadSiteSettings().then(() => load(true));
+  loadSiteSettings().then(() => {
+    if (site.maintenance.enabled) { showMaintenance(); return; }
+    load(true);
+  });
 })();

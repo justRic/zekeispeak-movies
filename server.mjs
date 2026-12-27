@@ -9,7 +9,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { gzipSync } from "node:zlib";
 import { playerProxy, playerBase, isPlayerPath } from "./player-proxy.mjs";
-import { createAdmin } from "./admin.mjs";
+import { createAdmin, renderMaintenanceHtml } from "./admin.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -68,6 +68,22 @@ function sendJson(res, status, data, extra = {}) {
     "x-content-type-options": "nosniff",
     ...extra,
   });
+  res.end(body);
+}
+
+// Public maintenance page: 503 + Retry-After, no-store, never indexed.
+function sendMaintenancePage(req, res, maint) {
+  const body = Buffer.from(renderMaintenanceHtml(maint), "utf8");
+  res.writeHead(503, {
+    "content-type": "text/html; charset=utf-8",
+    "content-length": body.length,
+    "cache-control": "no-store",
+    "retry-after": "60",
+    "x-robots-tag": "noindex, nofollow",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  if (req.method === "HEAD") return res.end();
   res.end(body);
 }
 
@@ -670,11 +686,9 @@ async function runDiagnostics() {
   };
   await Promise.all([
     timed("Settings storage", async () => {
-      mkdirSync(DATA_DIR, { recursive: true });
-      const probe = path.join(DATA_DIR, `.diag-${process.pid}`);
-      writeFileSync(probe, "ok");
-      unlinkSync(probe);
-      return "data directory is writable";
+      const result = await admin.probeStorage();
+      if (!result.ok) throw new Error(result.detail);
+      return result.detail;
     }),
     timed("TMDB catalog", async () => {
       if (!TMDB_KEY) throw new Error("TMDB_KEY is not set");
@@ -726,6 +740,7 @@ admin.attachConsole();
 console.log(ADMIN_PASSWORD
   ? "[zekeispeak] admin: /admin (password required)"
   : "[zekeispeak] admin: /admin (localhost only - set ADMIN_PASSWORD to unlock remotely)");
+console.log(`[zekeispeak] settings: ${admin.storage === "kv" ? "Upstash Redis shared store" : DATA_DIR + "/settings.json"}${admin.maintenanceEnv ? " | MAINTENANCE_MODE env is ON" : ""}`);
 
 // ---------------------------------------------------------------------------
 // Static files from ./public
@@ -858,13 +873,31 @@ const server = http.createServer(async (req, res) => {
   try { url = new URL(req.url, `http://${req.headers.host || "localhost"}`); }
   catch { return sendJson(res, 400, { error: "bad_url" }); }
 
-  if (isPlayerPath(url.pathname, PLAYER_BASE)) return handlePlayer(req, res);
+  if (url.pathname === "/api/admin" || url.pathname.startsWith("/api/admin/")) return admin.handle(req, res, url);
+
+  // Maintenance mode: takes the public page, catalog and relay offline; admin, settings and
+  // health stay reachable so the toggle can be turned back off. Static assets still load so
+  // the cached /index.html shell can show its maintenance screen.
+  const relayPath = isPlayerPath(url.pathname, PLAYER_BASE);
+  const pagePath = url.pathname === "/" || url.pathname === "/index.html";
+  if (pagePath || relayPath || url.pathname === "/api/catalog") {
+    const maint = await admin.maintenanceState();
+    if (maint.enabled) {
+      // Signed-in admin can still search the catalog for Hero picks while maintenance is on.
+      const adminBypass = url.pathname === "/api/catalog" && req.headers["x-zeke-admin"] === "1" && admin.isAuthed(req);
+      if (!adminBypass) {
+        if (pagePath) return sendMaintenancePage(req, res, maint);
+        return sendJson(res, 503, { error: "maintenance", message: maint.message }, { "retry-after": "60" });
+      }
+    }
+  }
+
+  if (relayPath) return handlePlayer(req, res);
   if (url.pathname === "/api/catalog") return handleCatalog(req, res, url);
   if (url.pathname === "/api/settings") {
     if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 405, { error: "method_not_allowed" }, { allow: "GET, HEAD" });
-    return sendJson(res, 200, admin.publicSettings());
+    return sendJson(res, 200, await admin.publicSettings());
   }
-  if (url.pathname === "/api/admin" || url.pathname.startsWith("/api/admin/")) return admin.handle(req, res, url);
   if (url.pathname === "/api/health") {
     return sendJson(res, 200, {
       ok: true,

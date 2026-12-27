@@ -11,6 +11,7 @@
   const KIND = { movie: "Film", tv: "Series", anime: "Anime" };
   const PIN_MAX = 5;
   const LOG_LEVELS = ["error", "warn", "info"];
+  const DEFAULT_MAINT_MESSAGE = "We’re doing a bit of maintenance. Back in a few minutes.";
 
   const ICON_UP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const ICON_DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 10 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -23,6 +24,8 @@
     pins: [],           // editable pinned list
     pinResults: [],
     writable: true,
+    maintEnv: false,
+    publicUrl: "",
     cache: [],
     logs: [],
     logLevel: "all",
@@ -76,9 +79,8 @@
   // ---------------------------------------------------------------- api
   async function api(path, options = {}) {
     const method = options.method || "GET";
-    const headers = { accept: "application/json" };
+    const headers = { accept: "application/json", "x-zeke-admin": "1" };
     if (options.body) headers["content-type"] = "application/json";
-    if (method !== "GET" && method !== "HEAD") headers["x-zeke-admin"] = "1";
     let res;
     try {
       res = await fetch(path, { method, headers, body: options.body, credentials: "same-origin", cache: "no-store" });
@@ -220,7 +222,12 @@
       kvRow("Player relay", `<code>${esc(c.playerBase)}/*</code>`),
       kvRow("Public site URL", c.siteUrl ? "Set" : "Not set", c.siteUrl ? "is-ok" : "is-off"),
       kvRow("Admin access", c.adminPassword ? "Password required" : "Localhost only", c.adminPassword ? "is-ok" : "is-off"),
-      kvRow("Settings file", `<code>${esc(d.settings && d.settings.file ? d.settings.file : "data/settings.json")}</code> · ${c.writable ? "writable" : "read-only"}`, c.writable ? "is-ok" : "is-bad"),
+      kvRow("Settings storage", d.settings && d.settings.storage === "kv"
+        ? "Upstash Redis (shared) · writable"
+        : `<code>${esc(d.settings && d.settings.file ? d.settings.file : "data/settings.json")}</code> · ${c.writable ? "writable" : "read-only (connect Upstash Redis on Vercel)"}`, c.writable ? "is-ok" : "is-bad"),
+      kvRow("Maintenance mode", d.settings && d.settings.maintenanceEnabled
+        ? (d.settings.maintenanceEnv ? "ON (forced by MAINTENANCE_MODE)" : "ON — public site hidden")
+        : "Off", d.settings && d.settings.maintenanceEnabled ? "is-warn" : "is-off"),
       kvRow("Runtime", `Node ${esc(r.node || "")} · ${esc(r.platform || "")} ${esc(r.arch || "")} · pid ${esc(r.pid || "")}`),
       kvRow("Memory", `RSS ${esc(fmtBytes(r.rss))} · heap ${esc(fmtBytes(r.heapUsed))} / ${esc(fmtBytes(r.heapTotal))}`),
       kvRow("Catalog cache", `${fmtInt(d.cache && d.cache.entries)} entries · TMDB genres ${d.cache && d.cache.tmdbGenres ? "cached" : "not loaded"}`),
@@ -310,8 +317,11 @@
     }
     state.server = res.data.settings;
     state.writable = res.data.writable !== false;
+    state.maintEnv = res.data.maintenanceEnv === true;
+    state.publicUrl = res.data.publicUrl || "";
     state.pins = clone(state.server.pinned || []);
     renderSiteForm();
+    renderMaintForm();
     renderPins();
     renderPinResults();
     applyWritable();
@@ -319,9 +329,14 @@
 
   function applyWritable() {
     $("readOnlyNote").hidden = state.writable;
+    $("maintReadOnlyNote").hidden = state.writable;
+    $("maintEnvNote").hidden = !state.maintEnv;
     $("siteSave").disabled = !state.writable;
     $("siteReset").disabled = !state.writable;
     $("pinsSave").disabled = !state.writable;
+    $("maintSave").disabled = !state.writable;
+    $("fMaintMessage").disabled = !state.writable;
+    $("fMaintEnabled").disabled = state.maintEnv || !state.writable;
   }
 
   function syncDefaultOptions(prefer) {
@@ -382,6 +397,8 @@
     }
     state.server = res.data.settings;
     renderSiteForm();
+    renderMaintIndicators();
+    updateMaintPreview();
     syncPinsDirty();
     updateBrand(state.server.siteName);
     toast("Site settings saved. Reload the site to see them.");
@@ -416,10 +433,98 @@
     state.server = res.data.settings;
     state.pins = clone(state.server.pinned || []);
     renderSiteForm();
+    renderMaintForm();
     renderPins();
     renderPinResults();
     updateBrand(state.server.siteName);
     toast("Everything reset to defaults.");
+  }
+
+  // ---------------------------------------------------------------- maintenance
+  function maintFromServer() {
+    const m = (state.server && state.server.maintenance) || {};
+    return {
+      enabled: m.enabled === true,
+      message: String(m.message || "").trim(),
+    };
+  }
+
+  function readMaintForm() {
+    const stored = maintFromServer();
+    return {
+      // When MAINTENANCE_MODE forces maintenance on, the switch shows the forced state and
+      // the stored flag is left as it was.
+      enabled: state.maintEnv ? stored.enabled : $("fMaintEnabled").checked,
+      message: $("fMaintMessage").value.trim(),
+    };
+  }
+
+  function effectiveMaintOn() {
+    return Boolean(state.maintEnv || (state.server && state.server.maintenance && state.server.maintenance.enabled === true));
+  }
+
+  function updateMaintPreview() {
+    const msg = $("fMaintMessage").value.trim() || DEFAULT_MAINT_MESSAGE;
+    const name = $("fSiteName").value.trim() || (state.server && state.server.siteName) || "zekeispeak";
+    $("mpName").textContent = name;
+    $("mpText").textContent = msg;
+    $("maintCount").textContent = String($("fMaintMessage").value.length);
+  }
+
+  function syncMaintDirty() {
+    if (!state.server) return;
+    const dirty = JSON.stringify(readMaintForm()) !== JSON.stringify(maintFromServer());
+    $("maintDirty").hidden = !dirty;
+    $("fMaintEnabledText").textContent = $("fMaintEnabled").checked ? "On" : "Off";
+    updateMaintPreview();
+  }
+
+  function renderMaintIndicators() {
+    const on = effectiveMaintOn();
+    $("maintBanner").hidden = !on;
+    $("navMaintBadge").hidden = !on;
+    $("maintCard").classList.toggle("is-on", on);
+    if (state.maintEnv) {
+      $("maintStateLabel").textContent = "Maintenance is forced ON by environment";
+      $("maintStateSub").textContent = "MAINTENANCE_MODE is set on the server. Remove it there and redeploy to turn maintenance off.";
+    } else if (on) {
+      $("maintStateLabel").textContent = "Public site is in maintenance mode";
+      $("maintStateSub").textContent = "Visitors get the 503 maintenance page instead of the site. Admin stays open.";
+    } else {
+      $("maintStateLabel").textContent = "Public site is live";
+      $("maintStateSub").textContent = "Visitors see the normal site.";
+    }
+  }
+
+  function renderMaintForm() {
+    if (!state.server) return;
+    const m = maintFromServer();
+    $("fMaintEnabled").checked = state.maintEnv ? true : m.enabled;
+    $("fMaintMessage").value = m.message;
+    if (state.publicUrl) $("maintVisit").href = `${state.publicUrl}/`;
+    renderMaintIndicators();
+    syncMaintDirty();
+  }
+
+  async function saveMaint() {
+    if (!state.server || !state.writable) return;
+    const btn = $("maintSave");
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    const payload = { ...state.server, maintenance: readMaintForm() };
+    const res = await api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ settings: payload }) });
+    btn.textContent = "Save maintenance settings";
+    btn.disabled = !state.writable;
+    if (!res.ok) {
+      toast(res.data.message || "Couldn’t save maintenance settings.", "error");
+      if (res.data.error === "settings_read_only") { state.writable = false; applyWritable(); }
+      return;
+    }
+    state.server = res.data.settings;
+    renderMaintForm();
+    syncSiteDirty();
+    const nowOn = effectiveMaintOn();
+    toast(nowOn ? "Maintenance mode is ON — the public site now shows the maintenance page." : "Maintenance is off — the public site is live again.");
   }
 
   // ---------------------------------------------------------------- hero picks
@@ -574,6 +679,7 @@
     state.server = res.data.settings;
     state.pins = clone(state.server.pinned || []);
     renderPins();
+    renderMaintIndicators();
     syncSiteDirty();
     toast(state.pins.length ? "Hero picks saved. Reload the site to see them." : "Hero picks cleared — automatic rotation is back.");
   }
@@ -679,6 +785,13 @@
     });
     $("siteSave").addEventListener("click", saveSite);
     $("siteReset").addEventListener("click", armReset);
+
+    // Maintenance
+    $("fMaintEnabled").addEventListener("change", syncMaintDirty);
+    $("fMaintMessage").addEventListener("input", syncMaintDirty);
+    $("fSiteName").addEventListener("input", () => { if (state.server) updateMaintPreview(); });
+    $("maintSave").addEventListener("click", saveMaint);
+    $("maintBannerBtn").addEventListener("click", () => showSection("maintenance"));
 
     // Hero picks
     $("pinSearchForm").addEventListener("submit", searchPinTitles);

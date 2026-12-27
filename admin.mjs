@@ -16,6 +16,7 @@ const PIN_MAX = 5;
 const IMG_RE = /^https:\/\/(?:[a-z0-9-]+\.)*(?:tmdb\.org|anilist\.co)\//i;
 
 const DEFAULT_WELCOME = { enabled: true, title: "zekeispeak", accent: "Movies", text: "Hope you have a great experience here." };
+const DEFAULT_MAINTENANCE_MESSAGE = "We’re doing a bit of maintenance. Back in a few minutes.";
 
 function defaultSettings() {
   return {
@@ -25,8 +26,69 @@ function defaultSettings() {
     enabledTabs: { trending: true, movies: true, tv: true, top: true, anime: true, live: true },
     welcome: { ...DEFAULT_WELCOME },
     pinned: [],
+    maintenance: { enabled: false, message: DEFAULT_MAINTENANCE_MESSAGE },
     updatedAt: 0,
   };
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Server-rendered maintenance page (503 + Retry-After). Fully self-contained so it renders
+// even when the catalog APIs are dark.
+export function renderMaintenanceHtml({ siteName, message } = {}) {
+  const name = escapeHtml(siteName || "zekeispeak");
+  const msg = escapeHtml(message || DEFAULT_MAINTENANCE_MESSAGE);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#060509" />
+  <meta http-equiv="refresh" content="60" />
+  <title>${name} — Maintenance</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body { margin: 0; background: #060509; color: #f4effb; font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+    body::before { content: ""; position: fixed; inset: 0; pointer-events: none; background: radial-gradient(60% 50% at 50% 0%, rgba(124, 58, 237, 0.28), transparent 70%), radial-gradient(40% 40% at 85% 100%, rgba(168, 85, 247, 0.14), transparent 70%); }
+    .maint { position: relative; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
+    .maint-card { width: min(460px, 100%); padding: 36px 30px 28px; text-align: center; border-radius: 24px; background: linear-gradient(180deg, #150f22 0%, #0d0a16 100%); border: 1px solid rgba(192, 132, 252, 0.24); box-shadow: 0 40px 90px -30px rgba(0, 0, 0, 0.95), inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+    .maint-brand { display: inline-flex; align-items: center; gap: 10px; margin-bottom: 22px; }
+    .maint-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; color: #fff; background: linear-gradient(135deg, #d8b4fe 0%, #a855f7 45%, #6d28d9 100%); box-shadow: 0 10px 24px -8px rgba(168, 85, 247, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+    .maint-mark svg { width: 20px; height: 20px; display: block; }
+    .maint-name { font-weight: 700; font-size: 15px; color: #f4effb; overflow-wrap: anywhere; }
+    .maint-kicker { margin: 0 0 8px; color: #c4a5ea; font-size: 10.5px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; }
+    .maint-card h1 { margin: 0; font-size: clamp(1.55rem, 4vw, 1.9rem); font-weight: 800; letter-spacing: -0.03em; line-height: 1.15; }
+    .maint-text { margin: 12px auto 0; max-width: 38ch; color: #cdc3dc; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+    .maint-bar { position: relative; height: 4px; margin: 24px auto 0; width: min(180px, 70%); border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+    .maint-bar span { position: absolute; inset: 0 auto 0 0; width: 45%; border-radius: inherit; background: linear-gradient(90deg, #6d28d9, #c084fc); animation: maint-slide 1.8s ease-in-out infinite; }
+    .maint-foot { margin: 14px 0 0; color: #6c6280; font-size: 12px; line-height: 1.5; }
+    @keyframes maint-slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+    @media (prefers-reduced-motion: reduce) { .maint-bar span { animation: none; width: 100%; opacity: 0.7; transform: none; } }
+  </style>
+</head>
+<body>
+  <main class="maint" role="main">
+    <section class="maint-card">
+      <div class="maint-brand">
+        <span class="maint-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8.6 5.2c0-.9.98-1.45 1.74-1L20 10.9a1.2 1.2 0 0 1 0 2.05l-9.66 6.8c-.76.45-1.74-.1-1.74-1V5.2Z" fill="currentColor"/></svg></span>
+        <span class="maint-name">${name}</span>
+      </div>
+      <p class="maint-kicker">Maintenance</p>
+      <h1>We’re tuning things up.</h1>
+      <p class="maint-text">${msg}</p>
+      <div class="maint-bar" aria-hidden="true"><span></span></div>
+      <p class="maint-foot">This page refreshes on its own — no need to reload.</p>
+    </section>
+  </main>
+</body>
+</html>
+`;
 }
 
 // ---------------------------------------------------------------------------
@@ -114,6 +176,12 @@ export function coerceSettings(raw) {
     }
   }
 
+  const mt = src.maintenance && typeof src.maintenance === "object" ? src.maintenance : {};
+  const maintenance = {
+    enabled: mt.enabled === true,
+    message: text(mt.message, 280) || DEFAULT_MAINTENANCE_MESSAGE,
+  };
+
   const updatedAt = Number(src.updatedAt);
   return {
     siteName,
@@ -122,6 +190,7 @@ export function coerceSettings(raw) {
     enabledTabs,
     welcome,
     pinned,
+    maintenance,
     updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : 0,
   };
 }
@@ -182,8 +251,22 @@ export function createAdmin(opts) {
   }
 
   // ------------------------------------------------------------------ settings store
-  let settings = readSettingsFromDisk();
+  // Shared store: Upstash Redis REST (Vercel Marketplace "Upstash for Redis" / legacy
+  // Vercel KV env names). Serverless filesystems are read-only, so on Vercel this is the
+  // only way admin changes (maintenance mode included) reach the live site.
+  const kvUrl = String(process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "").trim().replace(/\/+$/, "");
+  const kvToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "").trim();
+  const storageKind = kvUrl && kvToken ? "kv" : "file";
+  const KV_KEY = "zekeispeak:settings:v1";
+  const KV_CACHE_MS = 3000;
+  const KV_TIMEOUT_MS = 4000;
+  const maintenanceEnv = /^(1|true|on|yes)$/i.test(String(process.env.MAINTENANCE_MODE || "").trim());
+
+  let settings = storageKind === "kv" ? defaultSettings() : readSettingsFromDisk();
   let settingsStamp = fileStamp();
+  let kvLoaded = false;
+  let kvLoadedAt = 0;
+  let kvWarnAt = 0;
 
   function fileStamp() {
     try { return statSync(settingsFile).mtimeMs; } catch { return 0; }
@@ -198,7 +281,58 @@ export function createAdmin(opts) {
     }
   }
 
-  function currentSettings() {
+  async function kvRequest(pathname, init = {}) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), KV_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${kvUrl}${pathname}`, {
+        ...init,
+        headers: { authorization: `Bearer ${kvToken}`, ...(init.headers || {}) },
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`kv ${res.status}`);
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function kvGet() {
+    const data = await kvRequest(`/get/${encodeURIComponent(KV_KEY)}`);
+    if (!data || typeof data.result !== "string" || !data.result) return null;
+    return coerceSettings(JSON.parse(data.result));
+  }
+
+  async function kvSet(clean) {
+    const data = await kvRequest("", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(["SET", KV_KEY, JSON.stringify(clean)]),
+    });
+    if (data && data.error) throw new Error("kv rejected the write");
+  }
+
+  async function currentSettings() {
+    if (storageKind === "kv") {
+      if (!kvLoaded || Date.now() - kvLoadedAt > KV_CACHE_MS) {
+        const started = Date.now();
+        try {
+          const remote = await kvGet();
+          settings = remote || defaultSettings();
+          if (!kvLoaded) console.log("[admin] settings loaded from shared store");
+          kvLoaded = true;
+          kvLoadedAt = started;
+        } catch (err) {
+          if (Date.now() - kvWarnAt > 30000) {
+            kvWarnAt = Date.now();
+            console.warn("[admin] settings store unreachable:", (err && err.message) || err);
+          }
+          // keep the last known settings; retry after the cache window
+          kvLoadedAt = Date.now() - KV_CACHE_MS;
+        }
+      }
+      return settings;
+    }
     const stamp = fileStamp();
     if (stamp && stamp !== settingsStamp) {
       settings = readSettingsFromDisk();
@@ -207,7 +341,7 @@ export function createAdmin(opts) {
     return settings;
   }
 
-  function canPersist() {
+  function fileWritable() {
     try {
       mkdirSync(dataDir, { recursive: true });
       const probe = path.join(dataDir, `.write-test-${process.pid}`);
@@ -219,13 +353,44 @@ export function createAdmin(opts) {
     }
   }
 
-  function saveSettings(next) {
-    if (!canPersist()) {
+  function canPersist() {
+    return storageKind === "kv" ? true : fileWritable();
+  }
+
+  async function probeStorage() {
+    if (storageKind === "kv") {
+      try {
+        await kvGet();
+        return { ok: true, detail: "Upstash Redis reachable (shared settings store)" };
+      } catch (err) {
+        return { ok: false, detail: `Upstash Redis unreachable: ${(err && err.message) || err}` };
+      }
+    }
+    if (fileWritable()) return { ok: true, detail: "data directory is writable" };
+    return { ok: false, detail: "data directory is read-only" };
+  }
+
+  async function saveSettings(next) {
+    const clean = coerceSettings({ ...next, updatedAt: Date.now() });
+    if (storageKind === "kv") {
+      try {
+        await kvSet(clean);
+      } catch (err) {
+        console.warn("[admin] settings store save failed:", (err && err.message) || err);
+        const e = new Error("settings store is unreachable");
+        e.code = "EKV";
+        throw e;
+      }
+      settings = clean;
+      kvLoaded = true;
+      kvLoadedAt = Date.now();
+      return clean;
+    }
+    if (!fileWritable()) {
       const err = new Error("settings directory is not writable");
       err.code = "EROFS";
       throw err;
     }
-    const clean = coerceSettings({ ...next, updatedAt: Date.now() });
     const tmp = `${settingsFile}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(clean, null, 2) + "\n", "utf8");
     renameSync(tmp, settingsFile);
@@ -234,10 +399,57 @@ export function createAdmin(opts) {
     return clean;
   }
 
+  function effectiveMaintenance(s) {
+    const m = (s && s.maintenance) || {};
+    return {
+      enabled: maintenanceEnv || m.enabled === true,
+      message: m.message || DEFAULT_MAINTENANCE_MESSAGE,
+      forced: maintenanceEnv,
+    };
+  }
+
+  async function maintenanceState() {
+    const s = await currentSettings();
+    return { ...effectiveMaintenance(s), siteName: s.siteName };
+  }
+
   // ------------------------------------------------------------------ auth
+  // Local mode means a direct request from this machine in a browser at localhost.
+  // Cloud runtimes (Vercel and friends) proxy externally-originated requests through a
+  // loopback socket, so the socket address alone proves nothing. Require all of:
+  // loopback peer, localhost Host header, no proxy forwarding headers, no cloud markers.
+  const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+  const PROXY_HEADERS = [
+    "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "forwarded",
+    "x-vercel-id", "x-vercel-forwarded-for", "cf-connecting-ip", "true-client-ip", "x-nf-client-connection-ip",
+  ];
+  const CLOUD_ENV = [
+    "VERCEL", "VERCEL_ENV", "TARGET_ENV", "NOW_REGION", "AWS_LAMBDA_FUNCTION_NAME", "NETLIFY",
+    "CF_PAGES", "RENDER", "RAILWAY_ENVIRONMENT", "FLY_APP_NAME", "K_SERVICE", "DYNO", "HEROKU_APP_ID",
+  ];
+
+  function isLocalHost(req) {
+    const host = String(req.headers.host || "").trim();
+    if (!host) return false;
+    let hostname;
+    try { hostname = new URL(`http://${host}`).hostname.toLowerCase(); } catch { return false; }
+    return LOCAL_HOSTNAMES.has(hostname);
+  }
+
   function isLoopback(req) {
     const addr = (req.socket && req.socket.remoteAddress) || "";
-    return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+    if (addr !== "127.0.0.1" && addr !== "::1" && addr !== "::ffff:127.0.0.1") return false;
+    if (CLOUD_ENV.some((name) => Boolean(process.env[name]))) return false;
+    if (PROXY_HEADERS.some((name) => Boolean(req.headers[name]))) return false;
+    return isLocalHost(req);
+  }
+
+  function clientIp(req) {
+    const real = req.headers["x-real-ip"];
+    if (typeof real === "string" && real.trim()) return real.trim();
+    const xff = req.headers["x-forwarded-for"];
+    const first = String(Array.isArray(xff) ? xff[0] : xff || "").split(",")[0].trim();
+    return first || (req.socket && req.socket.remoteAddress) || "?";
   }
 
   function adminMode(req) {
@@ -374,7 +586,7 @@ export function createAdmin(opts) {
       if (method !== "POST") return sendJson(res, 405, { error: "method_not_allowed" }, { allow: "POST" });
       if (crossSite(req)) return sendJson(res, 403, { error: "forbidden" });
       if (!password) return sendJson(res, 400, { error: "password_not_configured", message: "ADMIN_PASSWORD is not set; localhost needs no sign-in." });
-      const ip = (req.socket && req.socket.remoteAddress) || "?";
+      const ip = clientIp(req);
       const wait = loginBlocked(ip);
       if (wait) return sendJson(res, 429, { error: "too_many_attempts", retryAfter: wait }, { "retry-after": String(wait) });
       const body = await readJson(req);
@@ -407,7 +619,7 @@ export function createAdmin(opts) {
 
     if (sub === "overview" && (method === "GET" || method === "HEAD")) {
       const cache = hooks.cacheList ? hooks.cacheList() : [];
-      const current = currentSettings();
+      const current = await currentSettings();
       const mem = process.memoryUsage();
       return sendJson(res, 200, {
         now: Date.now(),
@@ -433,12 +645,24 @@ export function createAdmin(opts) {
         stats: { ...stats, catalog: { ...stats.catalog } },
         cache: { entries: cache.length, tmdbGenres: Boolean(hooks.genreCached && hooks.genreCached()) },
         logs: ring.length,
-        settings: { file: settingsLabel, updatedAt: current.updatedAt },
+        settings: {
+          file: settingsLabel,
+          storage: storageKind,
+          updatedAt: current.updatedAt,
+          maintenanceEnabled: maintenanceEnv || current.maintenance.enabled,
+          maintenanceEnv,
+        },
       });
     }
 
     if (sub === "settings" && (method === "GET" || method === "HEAD")) {
-      return sendJson(res, 200, { settings: currentSettings(), writable: canPersist() });
+      return sendJson(res, 200, {
+        settings: await currentSettings(),
+        writable: canPersist(),
+        storage: storageKind,
+        maintenanceEnv,
+        publicUrl: (siteUrl || "https://zekeispeak-movies.vercel.app").replace(/\/+$/, ""),
+      });
     }
 
     if (sub === "settings" && method === "PUT") {
@@ -449,23 +673,23 @@ export function createAdmin(opts) {
         : body.value;
       if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) return sendJson(res, 400, { error: "bad_settings" });
       try {
-        const saved = saveSettings(incoming);
-        console.log(`[admin] settings saved (${saved.siteName})`);
-        return sendJson(res, 200, { settings: saved, writable: true });
+        const saved = await saveSettings(incoming);
+        console.log(`[admin] settings saved (${saved.siteName}${saved.maintenance.enabled ? ", maintenance on" : ""})`);
+        return sendJson(res, 200, { settings: saved, writable: true, storage: storageKind, maintenanceEnv });
       } catch (err) {
         console.error("[admin] settings save failed:", err.code || err.message);
-        return sendJson(res, 503, { error: "settings_read_only", message: "This host’s files are read-only, so settings can’t be saved here." });
+        return sendJson(res, 503, saveFailure(err));
       }
     }
 
     if (sub === "settings/reset" && method === "POST") {
       try {
-        const saved = saveSettings(defaultSettings());
+        const saved = await saveSettings(defaultSettings());
         console.log("[admin] settings reset to defaults");
-        return sendJson(res, 200, { settings: saved, writable: true });
+        return sendJson(res, 200, { settings: saved, writable: true, storage: storageKind, maintenanceEnv });
       } catch (err) {
         console.error("[admin] settings reset failed:", err.code || err.message);
-        return sendJson(res, 503, { error: "settings_read_only", message: "This host’s files are read-only, so settings can’t be saved here." });
+        return sendJson(res, 503, saveFailure(err));
       }
     }
 
@@ -509,6 +733,13 @@ export function createAdmin(opts) {
     return sendJson(res, 404, { error: "not_found" });
   }
 
+  function saveFailure(err) {
+    if (err && err.code === "EKV") {
+      return { error: "settings_store_unavailable", message: "The shared settings store didn’t answer, so nothing was saved. Try again in a moment." };
+    }
+    return { error: "settings_read_only", message: "This host’s files are read-only, so settings can’t be saved here." };
+  }
+
   async function handle(req, res, url) {
     stats.admin++;
     try {
@@ -528,13 +759,18 @@ export function createAdmin(opts) {
     isAuthed,
     adminMode,
     canPersist,
+    probeStorage,
+    currentSettings,
+    maintenanceState,
     settingsFile,
+    storage: storageKind,
+    maintenanceEnv,
     noteCatalog(feed) {
       const key = String(feed || "trending").replace(/[^a-z_]/gi, "").slice(0, 24) || "other";
       stats.catalog[key] = (stats.catalog[key] || 0) + 1;
     },
-    publicSettings() {
-      const s = currentSettings();
+    async publicSettings() {
+      const s = await currentSettings();
       return {
         siteName: s.siteName,
         announcement: s.announcement,
@@ -542,6 +778,7 @@ export function createAdmin(opts) {
         enabledTabs: { ...s.enabledTabs },
         welcome: { ...s.welcome },
         pinned: s.pinned,
+        maintenance: effectiveMaintenance(s),
         updatedAt: s.updatedAt,
       };
     },
